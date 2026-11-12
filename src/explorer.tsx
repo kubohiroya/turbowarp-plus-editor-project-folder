@@ -6,6 +6,8 @@ import {isObject, manifestFile, projectFile} from './source.js';
 import {followProjectFolder} from './folder-registry.js';
 import type {FollowedFolder} from './folder-registry.js';
 import type {Json, Project} from './source.js';
+import {createFilePreview} from './file-preview.js';
+import type {FilePreviewRequest} from './file-preview.js';
 
 export type ExplorerMark = 'added' | 'modified' | 'deleted' | 'untracked';
 export type ExplorerEntry = {path: string; name: string; kind: 'file' | 'directory'};
@@ -28,6 +30,7 @@ const messages = {
     en: {
         label: 'Project folder', loading: 'Loading…', empty: 'This folder is empty.',
         noFolder: 'Open a project folder to show its files here.', open: 'Open Project Folder…',
+        unavailable: 'File tabs are unavailable in this editor layout.',
         failed: 'This folder could not be read.', denied: 'Permission to read this folder was not granted.',
         separator: ', ',
         marks: {added: 'Added', modified: 'Modified', deleted: 'Deleted', untracked: 'Untracked'},
@@ -41,6 +44,7 @@ const messages = {
     ja: {
         label: '作品フォルダ', loading: '読み込んでいます…', empty: 'このフォルダは空です。',
         noFolder: 'プロジェクトフォルダを開くと、ここにファイルを表示します。', open: 'プロジェクトフォルダを開く…',
+        unavailable: 'このエディターのレイアウトではファイルをタブで開けません。',
         failed: 'このフォルダを読み込めません。', denied: 'このフォルダを読む許可がありません。',
         separator: '、',
         marks: {added: '追加', modified: '変更', deleted: '削除', untracked: '未追跡'},
@@ -273,7 +277,7 @@ function Explorer({directory, locale, descriptions, marks, onOpen, label}: Proje
                     const base = id === rootId ? '' : `${id}/`;
                     const nodes: Node[] = [];
                     for await (const entry of (handle as IterableDirectory).values()) {
-                        if (entry.kind === 'directory' && entry.name === '.git') continue;
+                        if (entry.name === '.git') continue;
                         const path = base + entry.name;
                         if (entry.kind === 'directory') handles.set(path, entry as FileSystemDirectoryHandle);
                         else files.set(path, entry as FileSystemFileHandle);
@@ -358,12 +362,19 @@ export function ProjectFolderExplorer(props: ProjectFolderExplorerProps) {
 /** Follows marks for the files under `directory`, by path relative to it. Returns the function that stops it. */
 export type FollowMarks = (directory: FileSystemDirectoryHandle,
     update: (marks: ReadonlyMap<string, ExplorerMark>) => void) => () => void;
-type FolderViewProps = {vm: object; locale?: string; marks?: FollowMarks};
+type FolderViewProps = {
+    vm: object;
+    locale?: string;
+    marks?: FollowMarks;
+    /** Opens a transient file tab in the host workspace. */
+    openFile?(request: FilePreviewRequest): boolean;
+};
+export type {FilePreviewRequest} from './file-preview.js';
 
 const readJson = async (directory: FileSystemDirectoryHandle, name: string): Promise<Json> =>
     JSON.parse(await (await (await directory.getFileHandle(name)).getFile()).text());
 
-function FolderView({vm, locale, marks: followMarks}: FolderViewProps) {
+function FolderView({vm, locale = 'en', marks: followMarks, openFile}: FolderViewProps) {
     const message = messagesFor(locale);
     const [{folder, directory, version}, setFollowed] = React.useState<{
         folder?: FollowedFolder; directory: FileSystemDirectoryHandle | null; version: number;
@@ -382,6 +393,7 @@ function FolderView({vm, locale, marks: followMarks}: FolderViewProps) {
         return () => {current = false;};
     }, [directory, version, locale]);
     const [marks, setMarks] = React.useState<ReadonlyMap<string, ExplorerMark>>();
+    const [unavailable, setUnavailable] = React.useState<FileSystemDirectoryHandle>();
     React.useEffect(() => {
         setMarks(undefined);
         if (!directory || !followMarks) return;
@@ -395,7 +407,14 @@ function FolderView({vm, locale, marks: followMarks}: FolderViewProps) {
             <button type="button" onClick={() => folder.open(locale ?? 'en')}>{message.open}</button>
         </div>;
     }
-    return <ProjectFolderExplorer directory={directory} locale={locale} descriptions={descriptions} marks={marks}/>;
+    return <>
+        <ProjectFolderExplorer directory={directory} locale={locale} descriptions={descriptions} marks={marks}
+            onOpen={openFile && (entry => {
+                const request = createFilePreview(directory, `${keyFor(directory)}/${entry.path}`, entry, locale);
+                setUnavailable(openFile(request) ? undefined : directory);
+            })} />
+        {unavailable === directory && <p className={`${prefix}-status`} role="status">{message.unavailable}</p>}
+    </>;
 }
 
 /**
@@ -405,6 +424,6 @@ function FolderView({vm, locale, marks: followMarks}: FolderViewProps) {
  * Pass the same `marks` function across renders, or the marks are followed again.
  */
 export function renderProjectFolderExplorer(createElement: (component: any, props: any, ...children: any[]) => any,
-    {vm, locale = 'en', marks}: FolderViewProps) {
-    return createElement(FolderView, {vm, locale, marks});
+    {vm, locale = 'en', marks, openFile}: FolderViewProps) {
+    return createElement(FolderView, {vm, locale, marks, openFile});
 }
