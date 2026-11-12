@@ -7,7 +7,7 @@ import {followProjectFolder} from './folder-registry.js';
 import type {FollowedFolder} from './folder-registry.js';
 import type {Json, Project} from './source.js';
 import {createFilePreview} from './file-preview.js';
-import type {FilePreviewRequest} from './file-preview.js';
+import type {FilePreviewRequest, ReadFileBaseline} from './file-preview.js';
 
 export type ExplorerMark = 'added' | 'modified' | 'deleted' | 'untracked';
 export type ExplorerEntry = {path: string; name: string; kind: 'file' | 'directory'};
@@ -368,13 +368,15 @@ type FolderViewProps = {
     marks?: FollowMarks;
     /** Opens a transient file tab in the host workspace. */
     openFile?(request: FilePreviewRequest): boolean;
+    /** Reads the latest committed version of a file, when the host has access to a Git repository. */
+    readBaseline?: ReadFileBaseline;
 };
-export type {FilePreviewRequest} from './file-preview.js';
+export type {FileBaseline, FilePreviewRequest, ReadFileBaseline} from './file-preview.js';
 
 const readJson = async (directory: FileSystemDirectoryHandle, name: string): Promise<Json> =>
     JSON.parse(await (await (await directory.getFileHandle(name)).getFile()).text());
 
-function FolderView({vm, locale = 'en', marks: followMarks, openFile}: FolderViewProps) {
+function FolderView({vm, locale = 'en', marks: followMarks, openFile, readBaseline}: FolderViewProps) {
     const message = messagesFor(locale);
     const [{folder, directory, version}, setFollowed] = React.useState<{
         folder?: FollowedFolder; directory: FileSystemDirectoryHandle | null; version: number;
@@ -410,7 +412,7 @@ function FolderView({vm, locale = 'en', marks: followMarks, openFile}: FolderVie
     return <>
         <ProjectFolderExplorer directory={directory} locale={locale} descriptions={descriptions} marks={marks}
             onOpen={openFile && (entry => {
-                const request = createFilePreview(directory, `${keyFor(directory)}/${entry.path}`, entry, locale);
+                const request = createFilePreview(directory, `${keyFor(directory)}/${entry.path}`, entry, locale, readBaseline);
                 setUnavailable(openFile(request) ? undefined : directory);
             })} />
         {unavailable === directory && <p className={`${prefix}-status`} role="status">{message.unavailable}</p>}
@@ -424,6 +426,6 @@ function FolderView({vm, locale = 'en', marks: followMarks, openFile}: FolderVie
  * Pass the same `marks` function across renders, or the marks are followed again.
  */
 export function renderProjectFolderExplorer(createElement: (component: any, props: any, ...children: any[]) => any,
-    {vm, locale = 'en', marks, openFile}: FolderViewProps) {
-    return createElement(FolderView, {vm, locale, marks, openFile});
+    {vm, locale = 'en', marks, openFile, readBaseline}: FolderViewProps) {
+    return createElement(FolderView, {vm, locale, marks, openFile, readBaseline});
 }
