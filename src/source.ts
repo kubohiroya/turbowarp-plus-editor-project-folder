@@ -9,7 +9,7 @@ export const extensionsFile = 'embedded-extensions.json';
 const embeddedReference = 'embedded-extension:';
 
 export class FolderError extends Error {
-    code: 'conflict' | 'unsupported' | 'directoryNotEmpty';
+    code: 'conflict' | 'unsupported';
     constructor(code: FolderError['code'], detail?: string) {
         super(detail ?? code);
         this.code = code;

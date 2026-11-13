@@ -3,6 +3,7 @@ import {asyncDataLoaderFeature, hotkeysCoreFeature, selectionFeature} from '@hea
 import type {ItemInstance} from '@headless-tree/core';
 import {useTree} from '@headless-tree/react/react17';
 import {FolderError, isObject, manifestFile, projectFile} from './source.js';
+import {projectFolderOverwriteWarning} from './create-folder.js';
 import {followProjectFolder} from './folder-registry.js';
 import type {ExplorerMutation, FollowedFolder} from './folder-registry.js';
 import type {Json, Project} from './source.js';
@@ -56,7 +57,7 @@ const messages = {
         results: 'Matching files',
         noFolder: 'Open a project folder to show its files here.', open: 'Open Project Folder…',
         create: 'Create Project Folder', creating: 'Creating project folder…',
-        createFailed: 'Could not create the project folder.', directoryNotEmpty: 'Choose an empty folder.',
+        createFailed: 'Could not create the project folder.',
         unavailable: 'File tabs are unavailable in this editor layout.',
         failed: 'This folder could not be read.', denied: 'Permission to read this folder was not granted.',
         separator: ', ',
@@ -75,7 +76,7 @@ const messages = {
         results: '検索結果',
         noFolder: 'プロジェクトフォルダを開くと、ここにファイルを表示します。', open: 'プロジェクトフォルダを開く…',
         create: 'プロジェクトフォルダを作成', creating: 'プロジェクトフォルダを作成しています…',
-        createFailed: 'プロジェクトフォルダを作成できませんでした。', directoryNotEmpty: '空のフォルダを選んでください。',
+        createFailed: 'プロジェクトフォルダを作成できませんでした。',
         unavailable: 'このエディターのレイアウトではファイルをタブで開けません。',
         failed: 'このフォルダを読み込めません。', denied: 'このフォルダを読む許可がありません。',
         separator: '、',
@@ -834,8 +835,8 @@ function FolderView({vm, locale = 'en', marks: followMarks, fileStatuses: follow
         setCreateError('');
         try {
             await createFolder();
-        } catch (error) {
-            setCreateError((error as {code?: string})?.code === 'directoryNotEmpty' ? message.directoryNotEmpty : message.createFailed);
+        } catch {
+            setCreateError(message.createFailed);
         } finally {
             setCreating(false);
         }
@@ -899,6 +900,7 @@ function FolderView({vm, locale = 'en', marks: followMarks, fileStatuses: follow
         return <div className={`${prefix}-empty`}>
             <style>{css}</style>
             {createFolder ? <>
+                <p>{projectFolderOverwriteWarning(locale)}</p>
                 <button type="button" disabled={creating} onClick={() => void create()}>{message.create}</button>
                 {creating && <p role="status">{message.creating}</p>}
                 {createError && <p role="alert">{createError}</p>}
