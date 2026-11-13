@@ -12,7 +12,7 @@ function missing(error: unknown) {
 
 async function assertEmpty(directory: FileSystemDirectoryHandle) {
     for await (const _entry of (directory as IterableDirectory).values()) {
-        throw new FolderError('conflict', 'Choose an empty project folder');
+        throw new FolderError('directoryNotEmpty', 'Choose an empty project folder');
     }
 }
 

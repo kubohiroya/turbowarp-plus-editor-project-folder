@@ -17,6 +17,7 @@ const messages = {
         opened: 'Project folder opened.', saved: 'Project folder saved.', unchanged: 'No changes to save.',
         sourceRemoved: (ids: string[]) => `Removed source metadata for replaced extensions: ${ids.join(', ')}. Use sb3-toolchain to fetch the managed sources again if you need to keep their provenance.`,
         conflict: 'The project folder changed outside the editor or is no longer open. Your edits are still in the editor.',
+        directoryNotEmpty: 'Choose an empty folder.',
         unsupported: 'This project or edit cannot be saved to a project folder yet.',
         failed: 'Could not access the project folder.',
         external: 'External changes detected.', reload: 'Reload from Disk', reloaded: 'Changes loaded from disk.',
@@ -38,6 +39,7 @@ const messages = {
         opened: 'プロジェクトフォルダを開きました。', saved: 'プロジェクトフォルダに保存しました。', unchanged: '保存する変更はありません。',
         sourceRemoved: (ids: string[]) => `差し替えた拡張機能（${ids.join('、')}）の出どころ情報を削除しました。出どころを保つには、sb3-toolchain で拡張機能を取得し直してください。`,
         conflict: '外部でフォルダが変更されたか、作品が切り替わりました。編集中の変更はエディターに残っています。',
+        directoryNotEmpty: '空のフォルダを選んでください。',
         unsupported: 'この作品または編集は、まだプロジェクトフォルダに保存できません。',
         failed: 'プロジェクトフォルダにアクセスできませんでした。',
         external: '外部変更あり', reload: 'ディスクから再読み込み', reloaded: 'ディスクの変更を読み込みました。',
@@ -261,6 +263,9 @@ export function mountProjectFolder({vm, document, host, locale = 'en', autoReloa
     return {
         openDirectory: (...args: Parameters<typeof session.openDirectory>) =>
             session.openDirectory(...args).finally(renderReload),
+        unsavedPaths: () => session.unsavedPaths(),
+        readUnsavedFile: (path: string) => session.readUnsavedFile(path),
+        subscribeEdits: (listener: () => void) => session.subscribeEdits(listener),
         save: () => session.save().finally(renderReload),
         createFromSnapshot({prepareFiles, directory, current = () => true}: {
             prepareFiles: () => Promise<ReadonlyMap<string, Uint8Array>>;
