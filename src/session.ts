@@ -119,6 +119,8 @@ const readerFor = (storage: Storage) => {
 };
 
 export interface FolderHost {
+    /** Optional read-only repository information for the browser-folder picker. */
+    describeBrowserRepository?: import('./browser-project-dialog.js').DescribeBrowserRepository;
     isProjectDirty(): boolean;
     beforeLoad(): void;
     onOpened(title: string): void;

@@ -84,12 +84,26 @@ export async function exportBrowserProject(document: Document, projects: Browser
 
 export type BrowserProjectChoice = {project: BrowserProject; directory: FileSystemDirectoryHandle};
 
+export interface BrowserProjectRepositoryInfo {
+    name?: string;
+    url?: string;
+    branch?: string;
+    upstream?: string;
+    ahead?: number;
+    behind?: number;
+    countsLimited?: boolean;
+    /** Time of the successful remote confirmation that produced the compared refs, in milliseconds. */
+    checkedAt?: number;
+}
+export type DescribeBrowserRepository = (root: FileSystemDirectoryHandle) => Promise<BrowserProjectRepositoryInfo | null>;
+
 /**
  * Shows the project folders kept in this browser. With `purpose: 'open'` the user picks one; with `'create'` the user
  * names a new empty one. Resolves with the chosen stored folder, or `null` when the dialog closes without one.
  */
-export function chooseBrowserProject({document, projects, locale = 'en', purpose, title = ''}: {
+export function chooseBrowserProject({document, projects, locale = 'en', purpose, title = '', describeRepository}: {
     document: Document; projects: BrowserProjects; locale?: string; purpose: 'open' | 'create'; title?: string;
+    describeRepository?: DescribeBrowserRepository;
 }): Promise<BrowserProjectChoice | null> {
     const message = locale.startsWith('ja') ? messages.ja : messages.en;
     const view = document.defaultView!;
@@ -207,10 +221,14 @@ export function chooseBrowserProject({document, projects, locale = 'en', purpose
         const list = document.createElement('ul');
         list.dataset.browserProjectsList = '';
         Object.assign(list.style, {listStyle: 'none', margin: '0', padding: '0', display: 'grid', gap: '0.5rem',
-            overflowY: 'auto', maxHeight: '50vh'});
+            overflowY: 'auto', maxHeight: '50vh', overscrollBehavior: 'contain'});
         const dateFormat = new Intl.DateTimeFormat(locale, {dateStyle: 'medium', timeStyle: 'short'});
+        let generation = 0;
         const render = async () => {
+            const current = ++generation;
             const stored = await projects.list();
+            if (settled || current !== generation) return;
+            const pending: {project: BrowserProject; item: HTMLElement; details: HTMLElement}[] = [];
             list.replaceChildren();
             if (!stored.length) {
                 const empty = document.createElement('li');
@@ -221,25 +239,53 @@ export function chooseBrowserProject({document, projects, locale = 'en', purpose
             for (const project of stored) {
                 const item = document.createElement('li');
                 item.dataset.browserProject = project.id;
-                Object.assign(item.style, {display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap',
-                    padding: '0.5rem', border: '1px solid GrayText', borderRadius: '0.375rem'});
+                Object.assign(item.style, {minWidth: '0', border: '1px solid GrayText', borderRadius: '0.375rem'});
+                const accordion = document.createElement('details');
+                const summary = document.createElement('summary');
+                Object.assign(summary.style, {padding: '0.65rem 0.5rem', cursor: 'pointer', overflowWrap: 'anywhere'});
+                const folderIcon = document.createElement('span');
+                folderIcon.setAttribute('aria-hidden', 'true');
+                folderIcon.textContent = '📁';
+                folderIcon.style.marginInlineEnd = '0.375rem';
+                const content = document.createElement('div');
+                Object.assign(content.style, {display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 32px',
+                    alignItems: 'center', gap: '0.75rem', padding: '0 0.5rem 0.5rem'});
                 const text = document.createElement('div');
-                Object.assign(text.style, {flex: '1', minWidth: '10rem'});
+                text.style.minWidth = '0';
                 const name = document.createElement('strong');
                 name.textContent = project.title;
-                const updated = document.createElement('div');
+                name.style.overflowWrap = 'anywhere';
+                const updated = document.createElement('time');
+                updated.dateTime = new Date(project.updatedAt).toISOString();
                 updated.textContent = message.updated(dateFormat.format(project.updatedAt));
-                updated.style.color = 'GrayText';
-                text.append(name, updated);
+                Object.assign(updated.style, {color: 'GrayText', fontSize: '0.75rem', whiteSpace: 'nowrap'});
+                summary.append(folderIcon, name);
+                text.append(updated);
+                if (describeRepository) {
+                    const details = document.createElement('div');
+                    details.dataset.browserProjectRepository = '';
+                    details.textContent = locale.startsWith('ja') ? 'Git の情報を確認中…' : 'Reading Git information…';
+                    Object.assign(details.style, {fontSize: '0.8rem', overflowWrap: 'anywhere', marginBlockStart: '4px'});
+                    text.append(details);
+                    pending.push({project, item, details});
+                }
                 const button = (label: string, icon: keyof typeof actionIcons, action: () => Promise<void>) => {
                     const element = document.createElement('button');
                     element.type = 'button';
-                    Object.assign(element.style, {display: 'inline-flex', alignItems: 'center', gap: '0.375rem'});
-                    element.append(actionIcon(document, icon), document.createTextNode(label));
+                    element.setAttribute('aria-label', label);
+                    element.title = label;
+                    element.dataset.browserProjectAction = icon;
+                    Object.assign(element.style, {display: 'inline-grid', placeItems: 'center',
+                        width: '32px', height: '32px', padding: '0', boxSizing: 'border-box'});
+                    element.append(actionIcon(document, icon));
                     element.addEventListener('click', () => void run(action));
                     return element;
                 };
-                item.append(text,
+                const actions = document.createElement('div');
+                actions.setAttribute('role', 'group');
+                actions.setAttribute('aria-label', project.title);
+                Object.assign(actions.style, {display: 'flex', flexDirection: 'column', gap: '4px'});
+                actions.append(
                     // The project is at the root of the stored folder, as on the device. A folder kept by an earlier
                     // version, with its project in project/, moves it there first.
                     button(message.open, 'open', async () => {
@@ -255,8 +301,62 @@ export function chooseBrowserProject({document, projects, locale = 'en', purpose
                         await render();
                         await showUsage();
                     }));
+                content.append(text, actions);
+                accordion.append(summary, content);
+                item.append(accordion);
                 list.append(item);
             }
+            let next = 0;
+            const loadDetails = async () => {
+                while (!settled && current === generation && next < pending.length) {
+                    const {project, item, details} = pending[next++];
+                    try {
+                        const root = await projects.root(project.id);
+                        const info = root && await describeRepository!(root);
+                        if (settled || current !== generation || !item.isConnected) continue;
+                        if (!info) {details.remove(); continue;}
+                        details.replaceChildren();
+                        const identity = document.createElement('div');
+                        identity.textContent = (locale.startsWith('ja') ? 'リポジトリ: ' : 'Repository: ') + (info.name ?? 'Local Git');
+                        details.append(identity);
+                        if (info.url) {
+                            const url = URL.parse(info.url);
+                            if (url?.protocol === 'https:' && !url.username && !url.password) {
+                                const link = document.createElement('a');
+                                link.textContent = url.href;
+                                link.href = url.href;
+                                link.target = '_blank';
+                                link.rel = 'noopener noreferrer';
+                                link.style.display = 'block';
+                                details.append(link);
+                            }
+                        }
+                        const comparison = document.createElement('div');
+                        const count = (value: number) => `${value}${info.countsLimited && value >= 1000 ? '+' : ''}`;
+                        const relation = info.upstream && info.ahead !== undefined && info.behind !== undefined ?
+                            `${info.upstream}: ahead ${count(info.ahead)} / behind ${count(info.behind)}` :
+                            locale.startsWith('ja') ? '追跡ブランチとの比較情報なし' : 'Upstream comparison unavailable';
+                        comparison.textContent = `${info.branch ?? 'Detached HEAD'} · ${relation}`;
+                        details.append(comparison);
+                        const note = document.createElement('div');
+                        note.dataset.browserProjectChecked = '';
+                        note.title = locale.startsWith('ja') ? '比較に使うリモート情報を最後に確認した日時' :
+                            'When the compared remote refs were last confirmed';
+                        const checked = typeof info.checkedAt === 'number' && new Date(info.checkedAt);
+                        const known = checked && Number.isFinite(checked.getTime());
+                        note.textContent = (locale.startsWith('ja') ? '最終確認：' : 'Last checked: ') +
+                            (known ? dateFormat.format(checked) : locale.startsWith('ja') ? '未確認' : 'Not checked');
+                        note.style.color = 'GrayText';
+                        details.append(note);
+                    } catch {
+                        if (!settled && current === generation && item.isConnected) {
+                            details.textContent = locale.startsWith('ja') ? 'Git の情報を読み込めませんでした。' :
+                                'Git information could not be read.';
+                        }
+                    }
+                }
+            };
+            for (let worker = 0; worker < Math.min(3, pending.length); worker++) void loadDetails();
         };
         dialog.append(list);
         void run(render);

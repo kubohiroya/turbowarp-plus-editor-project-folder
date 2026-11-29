@@ -18,7 +18,7 @@ export {createProjectFolder, projectFolderOverwriteWarning} from './create-folde
 export {openBrowserProjects} from './browser-projects.js';
 export type {BrowserProject, BrowserProjects, BrowserStorageState} from './browser-projects.js';
 export {chooseBrowserProject, exportBrowserProject, zipFileName} from './browser-project-dialog.js';
-export type {BrowserProjectChoice} from './browser-project-dialog.js';
+export type {BrowserProjectChoice, BrowserProjectRepositoryInfo, DescribeBrowserRepository} from './browser-project-dialog.js';
 export {folderNotEmptyMessage, notProjectFolderMessage, showFolderNotEmptyDialog, showNotProjectFolderDialog} from './not-project-dialog.js';
 export {omittedFilesQuestion, openRepositoryProjectQuestion, openSavedFolderQuestion} from './host-messages.js';
 export {zipDirectory} from './zip.js';
@@ -141,7 +141,8 @@ export function mountProjectFolder({vm, document, host, locale = 'en', autoReloa
     const browserProjectIds = new WeakMap<FileSystemDirectoryHandle, string>();
     // Folders in the browser stand in for the picker where there is none.
     const chooseBrowser = async (purpose: 'open' | 'create', title?: string) => {
-        const choice = await chooseBrowserProject({document, projects: browserProjects!, locale, purpose, title});
+        const choice = await chooseBrowserProject({document, projects: browserProjects!, locale, purpose, title,
+            describeRepository: host.describeBrowserRepository});
         if (!choice) throw abort();
         browserProjectIds.set(choice.directory, choice.project.id);
         return choice;

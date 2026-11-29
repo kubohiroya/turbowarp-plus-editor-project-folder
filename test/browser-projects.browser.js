@@ -170,11 +170,13 @@ for (const [name, launch, withoutPicker, browserStorage] of engines) {
         const openDialog = page.locator('dialog[data-browser-projects="open"]');
         const row = openDialog.locator(`[data-browser-project="${stored.id}"]`);
         await expect(row).toContainText('ねこの冒険');
+        await row.locator('summary').click();
         await row.getByRole('button', {name: '開く'}).click();
         await expect(page.locator('[data-project-folder-status]')).toHaveText('プロジェクトフォルダを開きました。');
 
         // A ZIP keeps a copy outside the browser.
         await page.evaluate(() => {const actions = subject.actions(); (actions.openBrowser ?? actions.open)();});
+        await row.locator('summary').click();
         const download = page.waitForEvent('download');
         await row.getByRole('button', {name: 'ZIP で書き出す'}).click();
         const file = await download;
@@ -201,6 +203,7 @@ for (const [name, launch, withoutPicker, browserStorage] of engines) {
         assert.equal(await page.evaluate(() => subject.created), 'opened');
         const [second] = await page.evaluate(() => subject.projects.list());
         await page.evaluate(() => subject.actions().openBrowser());
+        await openDialog.locator(`[data-browser-project="${second.id}"] summary`).click();
         await openDialog.locator(`[data-browser-project="${second.id}"]`).getByRole('button', {name: '開く'}).click();
         await expect.poll(() => page.evaluate(id => subject.openedFrom(id), second.id))
             .toEqual({directory: true, root: true, name: second.id});
@@ -209,6 +212,7 @@ for (const [name, launch, withoutPicker, browserStorage] of engines) {
         // .git, records that, and opens it there.
         const repository = await page.evaluate(() => subject.createOldLayout('リポジトリ'));
         await page.evaluate(() => subject.actions().openBrowser());
+        await openDialog.locator(`[data-browser-project="${repository}"] summary`).click();
         await openDialog.locator(`[data-browser-project="${repository}"]`).getByRole('button', {name: '開く'}).click();
         await expect.poll(() => page.evaluate(id => subject.openedFrom(id), repository))
             .toEqual({directory: true, root: true, name: repository});
@@ -220,6 +224,7 @@ for (const [name, launch, withoutPicker, browserStorage] of engines) {
         // error dialog tells so and the open project stays.
         const clashing = await page.evaluate(() => subject.createOldLayout('重なるリポジトリ', true));
         await page.evaluate(() => subject.actions().openBrowser());
+        await openDialog.locator(`[data-browser-project="${clashing}"] summary`).click();
         await openDialog.locator(`[data-browser-project="${clashing}"]`).getByRole('button', {name: '開く'}).click();
         const error = page.getByRole('alertdialog', {name: 'フォルダを開けません'});
         await expect(error).toContainText('このフォルダはプロジェクトフォルダではありません。');
