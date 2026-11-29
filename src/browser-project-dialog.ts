@@ -92,6 +92,8 @@ export interface BrowserProjectRepositoryInfo {
     ahead?: number;
     behind?: number;
     countsLimited?: boolean;
+    /** Time of the successful remote confirmation that produced the compared refs, in milliseconds. */
+    checkedAt?: number;
 }
 export type DescribeBrowserRepository = (root: FileSystemDirectoryHandle) => Promise<BrowserProjectRepositoryInfo | null>;
 
@@ -245,10 +247,14 @@ export function chooseBrowserProject({document, projects, locale = 'en', purpose
                 const name = document.createElement('strong');
                 name.textContent = project.title;
                 name.style.overflowWrap = 'anywhere';
-                const updated = document.createElement('div');
+                const heading = document.createElement('div');
+                Object.assign(heading.style, {display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', gap: '0.5rem'});
+                const updated = document.createElement('time');
+                updated.dateTime = new Date(project.updatedAt).toISOString();
                 updated.textContent = message.updated(dateFormat.format(project.updatedAt));
-                updated.style.color = 'GrayText';
-                text.append(name, updated);
+                Object.assign(updated.style, {color: 'GrayText', fontSize: '0.75rem', whiteSpace: 'nowrap'});
+                heading.append(name, updated);
+                text.append(heading);
                 if (describeRepository) {
                     const details = document.createElement('div');
                     details.dataset.browserProjectRepository = '';
@@ -325,8 +331,13 @@ export function chooseBrowserProject({document, projects, locale = 'en', purpose
                         comparison.textContent = `${info.branch ?? 'Detached HEAD'} · ${relation}`;
                         details.append(comparison);
                         const note = document.createElement('div');
-                        note.textContent = locale.startsWith('ja') ? '最後に取得したリモート情報との比較です。' :
-                            'Compared with the last fetched remote refs.';
+                        note.dataset.browserProjectChecked = '';
+                        note.title = locale.startsWith('ja') ? '比較に使うリモート情報を最後に確認した日時' :
+                            'When the compared remote refs were last confirmed';
+                        const checked = typeof info.checkedAt === 'number' && new Date(info.checkedAt);
+                        const known = checked && Number.isFinite(checked.getTime());
+                        note.textContent = (locale.startsWith('ja') ? '最終確認：' : 'Last checked: ') +
+                            (known ? dateFormat.format(checked) : locale.startsWith('ja') ? '未確認' : 'Not checked');
                         note.style.color = 'GrayText';
                         details.append(note);
                     } catch {

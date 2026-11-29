@@ -8,7 +8,7 @@ async function fixture(t) {
     const server = await serveEditorRuntime({script: fileURLToPath(new URL('./browser-project-details-page.js', import.meta.url))});
     const browser = await chromium.launch({headless: true});
     t.after(async () => {await browser.close(); await server.close();});
-    const page = await browser.newPage();
+    const page = await browser.newPage({timezoneId: 'Asia/Tokyo'});
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     t.after(() => assert.deepEqual(errors, []));
@@ -23,10 +23,11 @@ test('stored folders retain their save name and show repository identity and loc
     const dialog = page.locator('dialog[data-browser-projects="open"]');
     const row = dialog.locator(`[data-browser-project="${ids.repository}"]`);
     await expect(row.locator('strong')).toHaveText('Saved project');
+    await expect(row.locator('strong').locator('..').locator('time')).toContainText('更新:');
     await expect(row).toContainText('リポジトリ: turbowarp-tmp-20261129');
     await expect(row.getByRole('link')).toHaveAttribute('href', 'https://github.com/kubohiroya/turbowarp-tmp-20261129');
     await expect(row).toContainText('main · origin/main: ahead 2 / behind 1');
-    await expect(row).toContainText('最後に取得したリモート情報との比較です。');
+    await expect(row.locator('[data-browser-project-checked]')).toHaveText('最終確認：2026/11/29 17:00');
     await expect(dialog.locator(`[data-browser-project="${ids.plain}"] [data-browser-project-repository]`)).toHaveCount(0);
     const broken = dialog.locator(`[data-browser-project="${ids.broken}"]`);
     await expect(broken).toContainText('Git の情報を読み込めませんでした。');
@@ -49,4 +50,12 @@ test('a pending repository read never blocks cancellation or adds stale rows aft
     await page.evaluate(() => finishDetails());
     await expect(page.locator('[data-browser-project-repository]')).toHaveCount(0);
     assert.equal(await page.evaluate(() => choice), null);
+});
+
+test('an unknown remote check time is not replaced with the folder update or the current time', async t => {
+    const page = await fixture(t);
+    const ids = await page.evaluate(() => openDetails({checkedAt: null}));
+    const row = page.locator(`[data-browser-project="${ids.repository}"]`);
+    await expect(row.locator('[data-browser-project-checked]')).toHaveText('最終確認：未確認');
+    await expect(row.locator('strong').locator('..').locator('time')).toContainText('更新:');
 });
