@@ -29,6 +29,23 @@ const messages = {
 };
 
 const closeIcon = 'M4 4l8 8M12 4l-8 8';
+const actionIcons = {
+    open: 'M1.5 12.5V3.5h5l2 2h6v2M1.5 12.5l2-5h11l-2 5Z',
+    exportZip: 'M8 1.5v9m-3-3 3 3 3-3M2 10.5v4h12v-4',
+    remove: 'M2 4h12M6 4V2h4v2M3.5 4l1 10h7l1-10M6.5 6.5v5M9.5 6.5v5'
+};
+
+function actionIcon(document: Document, name: keyof typeof actionIcons) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    for (const [key, value] of Object.entries({viewBox: '0 0 16 16', width: '16', height: '16',
+        fill: 'none', stroke: 'currentColor', 'stroke-width': '1.5', 'stroke-linecap': 'round',
+        'stroke-linejoin': 'round', 'aria-hidden': 'true', focusable: 'false'})) svg.setAttribute(key, value);
+    svg.style.flexShrink = '0';
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', actionIcons[name]);
+    svg.append(path);
+    return svg;
+}
 
 function formatBytes(value: number, locale: string) {
     const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -214,24 +231,25 @@ export function chooseBrowserProject({document, projects, locale = 'en', purpose
                 updated.textContent = message.updated(dateFormat.format(project.updatedAt));
                 updated.style.color = 'GrayText';
                 text.append(name, updated);
-                const button = (label: string, action: () => Promise<void>) => {
+                const button = (label: string, icon: keyof typeof actionIcons, action: () => Promise<void>) => {
                     const element = document.createElement('button');
                     element.type = 'button';
-                    element.textContent = label;
+                    Object.assign(element.style, {display: 'inline-flex', alignItems: 'center', gap: '0.375rem'});
+                    element.append(actionIcon(document, icon), document.createTextNode(label));
                     element.addEventListener('click', () => void run(action));
                     return element;
                 };
                 item.append(text,
                     // The project is at the root of the stored folder, as on the device. A folder kept by an earlier
                     // version, with its project in project/, moves it there first.
-                    button(message.open, async () => {
+                    button(message.open, 'open', async () => {
                         await projects.moveProjectToRoot(project.id);
                         const directory = await projects.root(project.id);
                         if (!directory) return render();
                         finish({project, directory});
                     }),
-                    button(message.exportZip, () => exportBrowserProject(document, projects, project)),
-                    button(message.remove, async () => {
+                    button(message.exportZip, 'exportZip', () => exportBrowserProject(document, projects, project)),
+                    button(message.remove, 'remove', async () => {
                         if (!view.confirm(message.confirmRemove(project.title))) return;
                         await projects.remove(project.id);
                         await render();
