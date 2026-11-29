@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {mountProjectFolder} from '../dist/index.js';
+import {mountProjectFolder, renderProjectFolderMenu} from '../dist/index.js';
 
 const stringify = value => `${JSON.stringify(value, null, 2)}\n`;
 const flagBlock = position => ({opcode: 'event_whenflagclicked', next: null, parent: null, inputs: {}, fields: {},
@@ -32,7 +32,14 @@ function folder(initial) {
             };
         }
     };
-    return {directory, write, writeProject: project => write('project.source.json', stringify(project))};
+    return {
+        directory, write, writeProject: project => write('project.source.json', stringify(project)),
+        replaceWithoutChangingMetadata(name, text) {
+            const previous = files.get(name);
+            assert.equal(Buffer.byteLength(text), Buffer.byteLength(previous.text));
+            files.set(name, {...previous, text});
+        }
+    };
 }
 
 function element(tag) {
@@ -114,9 +121,10 @@ function setup({initial = projectAt({x: 0, y: 0}), autoReload, compareChanges} =
     };
     const mounted = mountProjectFolder({vm, document, host, autoReload});
     const notice = created.find(entry => entry.tag === 'aside');
+    const status = created.find(entry => entry.tag === 'output');
     const [text, button] = notice.children;
     return {
-        disk, state, vm, mounted, notice, text, button,
+        disk, state, vm, mounted, notice, status, text, button,
         position: () => ({x: blocks.flag.x, y: blocks.flag.y}),
         async open() {assert.equal(await mounted.openDirectory(disk.directory, () => true), 'opened');},
         // A focus event scans once. Pending follow-up scans run as the change settles.
@@ -136,6 +144,90 @@ function setup({initial = projectAt({x: 0, y: 0}), autoReload, compareChanges} =
         }
     };
 }
+
+test('checks for external changes from the File menu even when size and modification time stay the same', async t => {
+    const editor = setup();
+    t.after(() => editor.mounted.dispose());
+    const createElement = (type, props, ...children) => ({type, props, children});
+    let closed = 0;
+    const command = () => renderProjectFolderMenu(createElement, {vm: editor.vm, MenuItem: 'item', MenuSection: 'section',
+        onRequestClose() {closed++;}}).children.find(item => item?.props.command === 'project-folder-checkForChanges');
+    assert.equal(command(), undefined);
+    await editor.open();
+    assert.equal(command().children[0].children[0], 'Check for External Changes');
+    const replace = x => editor.disk.replaceWithoutChangingMetadata('project.source.json', stringify(projectAt({x, y: 0})));
+    replace(1);
+    await editor.scan();
+    assert.equal(editor.notice.hidden, true, 'the metadata-only scan sees no change');
+    command().props.onClick();
+    await settle();
+    assert.equal(closed, 1);
+    assert.equal(editor.notice.hidden, false);
+    assert.deepEqual(editor.position(), {x: 0, y: 0});
+    await editor.runTimers();
+    assert.deepEqual(editor.position(), {x: 1, y: 0});
+
+    replace(2);
+    assert.equal(await editor.mounted.checkForExternalChanges(), 'changed');
+    await editor.runTimers();
+    assert.deepEqual(editor.position(), {x: 2, y: 0}, 'the second change can reuse the same metadata');
+    assert.equal(editor.state.applied, 2);
+    assert.equal(editor.state.loads.length, 1);
+    assert.equal(await editor.mounted.checkForExternalChanges(), 'unchanged');
+    assert.equal(editor.status.textContent, 'No external changes found.');
+});
+
+test('holds explicitly detected changes while editing or running, and rechecks contents before applying', async t => {
+    const editor = setup({autoReload: false});
+    t.after(() => editor.mounted.dispose());
+    await editor.open();
+    const replace = x => editor.disk.replaceWithoutChangingMetadata('project.source.json', stringify(projectAt({x, y: 0})));
+    editor.state.dirty = true;
+    replace(1);
+    assert.equal(await editor.mounted.checkForExternalChanges(), 'changed');
+    await editor.runTimers();
+    assert.match(editor.text.textContent, /You have unsaved edits/);
+    assert.deepEqual(editor.position(), {x: 0, y: 0});
+
+    editor.state.dirty = false;
+    editor.state.running = true;
+    await editor.notify();
+    assert.equal(editor.button.disabled, true);
+    editor.state.running = false;
+    await editor.notify();
+    replace(2);
+    editor.button.click();
+    await settle();
+    assert.deepEqual(editor.position(), {x: 0, y: 0}, 'a different file found at apply time must settle first');
+    await editor.runTimers();
+    editor.button.click();
+    await settle();
+    assert.deepEqual(editor.position(), {x: 2, y: 0});
+    assert.equal(editor.state.applied, 1);
+    assert.equal(editor.state.loads.length, 1);
+});
+
+test('checks same-metadata embedded extension replacements through the validated full reload path', async t => {
+    const initial = {...projectAt({x: 0, y: 0}), extensionURLs: {embedded: 'embedded-extension:extensions/embedded.js'}};
+    const editor = setup({initial});
+    t.after(() => editor.mounted.dispose());
+    assert.equal(await editor.mounted.checkForExternalChanges(), 'unavailable');
+    editor.disk.write('embedded-extensions.json', stringify({formatVersion: 1, extensions: [
+        {id: 'embedded', path: 'extensions/embedded.js', mediaType: 'text/javascript', parameters: [], encoding: 'base64'}
+    ]}));
+    editor.disk.write('extensions/embedded.js', 'first');
+    await editor.open();
+    editor.disk.replaceWithoutChangingMetadata('extensions/embedded.js', 'other');
+    await editor.scan();
+    assert.equal(editor.notice.hidden, true);
+    assert.equal(await editor.mounted.checkForExternalChanges(), 'changed');
+    await editor.scan();
+    assert.equal(editor.button.textContent, 'Reload Whole Project');
+    assert.equal(editor.state.loads.length, 1);
+    editor.button.click();
+    await settle();
+    assert.equal(editor.state.loads.at(-1).extensionURLs.embedded, 'data:text/javascript;base64,b3RoZXI=');
+});
 
 test('applies a settled value or position change automatically when the Editor is clean and stopped', async t => {
     const editor = setup();

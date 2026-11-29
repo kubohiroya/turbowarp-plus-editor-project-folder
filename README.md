@@ -101,15 +101,19 @@ The explorer only reads. It does not create, delete or rename files, and has no 
 
 When the host passes `host.blockReload`, the package checks the open folder every two seconds while the page is visible, when the window regains focus, and on `FileSystemObserver` notifications where the browser supports them. A notice appears when the folder changed outside the Editor.
 
+**File → Check for External Changes** compares the contents of the open project folder. It detects overwrites that keep the same size and modification time and follows the usual conditions for applying or holding changes. It also checks workspace settings when the host supports applying external workspace changes and the Editor has no unsaved edits. Hosts can run the same check with `checkForExternalChanges()` on the result of `mountProjectFolder`. It reports `changed`, `unchanged`, or `unavailable`.
+
 | Editor state | Behavior |
 | --- | --- |
-| No unsaved edits, project stopped | Once the file has stayed the same across two checks, changes to the scripts of existing sprites and the stage are applied in place. Value and position changes keep every block. Added, removed or reconnected blocks replace only the scripts they belong to, when the host passes `blockReload.deserializeBlocks`. |
-| Project running | The change is held. Value and position changes apply when the project stops. |
+| No unsaved edits, project stopped | Once the file has stayed the same across two checks, changes to the scripts of existing sprites and the stage are applied in place. Value and position changes keep every block. Added, removed or reconnected blocks replace only the scripts they belong to, when the host passes `blockReload.deserializeBlocks`. Existing costumes and sounds can also be replaced in place under the conditions below. |
+| Project running | The change is held. Eligible in-place changes apply when the project stops. |
 | Unsaved edits | The edits are kept. When the host passes `blockReload.compareChanges`, **Compare and Choose…** shows your unsaved edits next to the folder's changes, and the edits are replaced only if you choose **Discard Edits and Load from Folder**. Without it, **Discard Edits and Reload…** asks before replacing them. |
-| Other changes: targets, variables, comments, blocks that need a variable or an extension the project lacks, assets, the manifest or extensions | **Reload Whole Project** reads the folder again with the same checks as opening it. This is never automatic. |
-| Incomplete write, such as truncated JSON | The notice waits and the folder is checked again shortly. |
+| Other changes: targets, variables, comments, blocks that need a variable or an extension the project lacks, asset additions, removals or reordering, the manifest or extensions | **Reload Whole Project** reads the folder again with the same checks as opening it. This is never automatic. |
+| Incomplete write, such as truncated JSON or an asset/reference mismatch | The notice waits and checks again shortly. A persistent asset mismatch shows the reason and offers a validated whole-project reload. |
 
-Script replacements are checked against the VM before any change, and every target is restored if the VM fails part way; the change then waits for **Reload Whole Project**. Pass `autoReload: false` to `mountProjectFolder` to keep every reload behind the button. Checks compare file size and modification time before reading contents, so an overwrite that keeps both unchanged is not detected. Saving still compares the bytes on disk and refuses to overwrite a folder that changed.
+When the host passes `blockReload.assetLoaders`, a costume or sound can be replaced in an existing slot on the same stage or sprite. The names and order must match, the rest of the project must match, and the references, archive listing and asset hashes must agree. The replacement also has to load in the VM and match the live target and its previous asset. A failed decode, including audio reduced to the one-sample placeholder, shows the reason and offers **Reload Whole Project**. A disk or target change during loading holds the replacement, and a commit failure restores the original assets.
+
+Script replacements are checked against the VM before any change. If the VM fails part way, every target is restored and the change waits for **Reload Whole Project**. Pass `autoReload: false` to `mountProjectFolder` to keep every reload behind the button. Normal automatic checks use file size and modification time. When the manual check finds a change, follow-up checks and the final check before a partial reload also compare file contents. Saving compares the bytes on disk and refuses to overwrite a folder that changed.
 
 ## Development
 
