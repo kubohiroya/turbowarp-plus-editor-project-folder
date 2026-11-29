@@ -22,8 +22,16 @@ test('stored folders retain their save name and show repository identity and loc
     const ids = await page.evaluate(() => openDetails());
     const dialog = page.locator('dialog[data-browser-projects="open"]');
     const row = dialog.locator(`[data-browser-project="${ids.repository}"]`);
-    await expect(row.locator('strong')).toHaveText('Saved project');
-    await expect(row.locator('strong').locator('..').locator('time')).toContainText('更新:');
+    await expect(row.locator('summary')).toHaveText('📁Saved project');
+    await expect(row.locator('details')).not.toHaveAttribute('open', '');
+    await expect(row.getByRole('button', {name: '開く', exact: true})).toBeHidden();
+    await row.locator('summary').focus();
+    await page.keyboard.press('Enter');
+    await expect(row.locator('details')).toHaveAttribute('open', '');
+    await page.keyboard.press('Space');
+    await expect(row.locator('details')).not.toHaveAttribute('open', '');
+    await row.locator('summary').click();
+    await expect(row.locator('time')).toContainText('更新:');
     await expect(row).toContainText('リポジトリ: turbowarp-tmp-20261129');
     await expect(row.getByRole('link')).toHaveAttribute('href', 'https://github.com/kubohiroya/turbowarp-tmp-20261129');
     await expect(row).toContainText('main · origin/main: ahead 2 / behind 1');
@@ -31,6 +39,7 @@ test('stored folders retain their save name and show repository identity and loc
     await expect(dialog.locator(`[data-browser-project="${ids.plain}"] [data-browser-project-repository]`)).toHaveCount(0);
     const broken = dialog.locator(`[data-browser-project="${ids.broken}"]`);
     await expect(broken).toContainText('Git の情報を読み込めませんでした。');
+    await broken.locator('summary').click();
     await expect(broken.getByRole('button', {name: '開く', exact: true})).toBeEnabled();
     await row.getByRole('button', {name: '開く', exact: true}).click();
     await expect(dialog).toHaveCount(0);
@@ -42,6 +51,7 @@ test('a pending repository read never blocks cancellation or adds stale rows aft
     const ids = await page.evaluate(() => openDetails({pending: true}));
     const dialog = page.locator('dialog[data-browser-projects="open"]');
     const row = dialog.locator(`[data-browser-project="${ids.repository}"]`);
+    await row.locator('summary').click();
     await expect(row).toContainText('Git の情報を確認中…');
     await expect(row.getByRole('button', {name: '開く', exact: true})).toBeEnabled();
     await page.waitForFunction(() => typeof finishDetails === 'function');
@@ -56,6 +66,7 @@ test('an unknown remote check time is not replaced with the folder update or the
     const page = await fixture(t);
     const ids = await page.evaluate(() => openDetails({checkedAt: null}));
     const row = page.locator(`[data-browser-project="${ids.repository}"]`);
+    await row.locator('summary').click();
     await expect(row.locator('[data-browser-project-checked]')).toHaveText('最終確認：未確認');
-    await expect(row.locator('strong').locator('..').locator('time')).toContainText('更新:');
+    await expect(row.locator('time')).toContainText('更新:');
 });

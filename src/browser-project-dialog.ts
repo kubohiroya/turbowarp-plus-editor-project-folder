@@ -221,7 +221,7 @@ export function chooseBrowserProject({document, projects, locale = 'en', purpose
         const list = document.createElement('ul');
         list.dataset.browserProjectsList = '';
         Object.assign(list.style, {listStyle: 'none', margin: '0', padding: '0', display: 'grid', gap: '0.5rem',
-            overflowY: 'auto', maxHeight: '50vh'});
+            overflowY: 'auto', maxHeight: '50vh', overscrollBehavior: 'contain'});
         const dateFormat = new Intl.DateTimeFormat(locale, {dateStyle: 'medium', timeStyle: 'short'});
         let generation = 0;
         const render = async () => {
@@ -239,22 +239,28 @@ export function chooseBrowserProject({document, projects, locale = 'en', purpose
             for (const project of stored) {
                 const item = document.createElement('li');
                 item.dataset.browserProject = project.id;
-                Object.assign(item.style, {display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 32px',
-                    alignItems: 'center', gap: '0.75rem',
-                    padding: '0.5rem', border: '1px solid GrayText', borderRadius: '0.375rem'});
+                Object.assign(item.style, {minWidth: '0', border: '1px solid GrayText', borderRadius: '0.375rem'});
+                const accordion = document.createElement('details');
+                const summary = document.createElement('summary');
+                Object.assign(summary.style, {padding: '0.65rem 0.5rem', cursor: 'pointer', overflowWrap: 'anywhere'});
+                const folderIcon = document.createElement('span');
+                folderIcon.setAttribute('aria-hidden', 'true');
+                folderIcon.textContent = '📁';
+                folderIcon.style.marginInlineEnd = '0.375rem';
+                const content = document.createElement('div');
+                Object.assign(content.style, {display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 32px',
+                    alignItems: 'center', gap: '0.75rem', padding: '0 0.5rem 0.5rem'});
                 const text = document.createElement('div');
                 text.style.minWidth = '0';
                 const name = document.createElement('strong');
                 name.textContent = project.title;
                 name.style.overflowWrap = 'anywhere';
-                const heading = document.createElement('div');
-                Object.assign(heading.style, {display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', gap: '0.5rem'});
                 const updated = document.createElement('time');
                 updated.dateTime = new Date(project.updatedAt).toISOString();
                 updated.textContent = message.updated(dateFormat.format(project.updatedAt));
                 Object.assign(updated.style, {color: 'GrayText', fontSize: '0.75rem', whiteSpace: 'nowrap'});
-                heading.append(name, updated);
-                text.append(heading);
+                summary.append(folderIcon, name);
+                text.append(updated);
                 if (describeRepository) {
                     const details = document.createElement('div');
                     details.dataset.browserProjectRepository = '';
@@ -295,7 +301,9 @@ export function chooseBrowserProject({document, projects, locale = 'en', purpose
                         await render();
                         await showUsage();
                     }));
-                item.append(text, actions);
+                content.append(text, actions);
+                accordion.append(summary, content);
+                item.append(accordion);
                 list.append(item);
             }
             let next = 0;
