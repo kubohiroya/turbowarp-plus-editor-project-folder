@@ -20,9 +20,11 @@ const embeddedReference = 'embedded-extension:';
 
 export class FolderError extends Error {
     code: 'conflict' | 'unsupported';
-    constructor(code: FolderError['code'], detail?: string, readonly reason?: 'asset') {
+    readonly reason?: 'asset';
+    constructor(code: FolderError['code'], detail?: string, reason?: 'asset') {
         super(detail ?? code);
         this.code = code;
+        this.reason = reason;
     }
 }
 
