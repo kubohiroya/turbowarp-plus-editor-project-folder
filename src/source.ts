@@ -20,13 +20,15 @@ const embeddedReference = 'embedded-extension:';
 
 export class FolderError extends Error {
     code: 'conflict' | 'unsupported';
-    constructor(code: FolderError['code'], detail?: string) {
+    constructor(code: FolderError['code'], detail?: string, readonly reason?: 'asset') {
         super(detail ?? code);
         this.code = code;
     }
 }
 
-export const unsupported = (detail: string): never => {throw new FolderError('unsupported', detail);};
+export const unsupported = (detail: string, reason?: FolderError['reason']): never => {
+    throw new FolderError('unsupported', detail, reason);
+};
 export const isObject = (value: Json | undefined): value is JsonObject => value !== null && typeof value === 'object' && !Array.isArray(value);
 const readObject = (text: string): JsonObject => {
     const value = JSON.parse(text);
@@ -347,14 +349,13 @@ export async function readFolder(directory: FileSystemDirectoryHandle, storage: 
     // sb3-toolchain lists the Editor's screen state among the entries; the file itself is not an asset.
     const listed = (manifest.archiveEntries as string[]).filter(name => name !== screenStateEntry);
     if (listed.length !== expected.size || !sameNames(new Set(listed), expected)) {
-        return unsupported('Asset references and archiveEntries do not match');
+        return unsupported('Asset references and archiveEntries do not match', 'asset');
     }
     expected.delete('project.json');
     const [assets, extensions] = await Promise.all([readDirectory(directory, 'assets'), readDirectory(directory, 'extensions')]);
     const scripts = extensionNames(extensionManifest.extensions);
-    if (!sameNames(await readNames(assets), expected) || !sameNames(await readNames(extensions), scripts)) {
-        return unsupported('Unexpected or missing source files');
-    }
+    if (!sameNames(await readNames(assets), expected)) return unsupported('Unexpected or missing asset files', 'asset');
+    if (!sameNames(await readNames(extensions), scripts)) return unsupported('Unexpected or missing source files');
     const bytes = new Map(await Promise.all([...expected].map(name => readEntry(assets, name, 'assets/'))));
     const extensionBytes = new Map(await Promise.all(scripts.map(name => readEntry(extensions, name, 'extensions/'))));
     const loaded = expandPalette(project, paletteDocument);
@@ -368,7 +369,7 @@ export async function readFolder(directory: FileSystemDirectoryHandle, storage: 
         const [id, format] = name.split('.');
         const type = assetTypeFor(storage, kind, format);
         const asset = storage.createAsset(type, format, bytes.get(name)!.slice(), null, true);
-        if (asset.assetId !== id) return unsupported(`Asset hash mismatch: ${name}`);
+        if (asset.assetId !== id) return unsupported(`Asset hash mismatch: ${name}`, 'asset');
         storageAssets.set(assetKey(type, id, format), asset);
     }
     return {versions, files, directory, bytes, extensionBytes, project, loadText, storageAssets, embedded: extensionManifest,
@@ -399,9 +400,9 @@ export const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length
 export type FolderUpdate = {version: string; bytes: Uint8Array; project: Project};
 export type DiskChange = FolderUpdate | 'structure' | 'waiting' | null;
 
-// Metadata probes do not read file contents. Only a changed project JSON can be applied partially; changes to
-// assets, the manifest or extensions report 'structure' so that the host can offer a whole reload instead.
-export async function readFolderUpdate(source: FolderSource, previous: FolderUpdate | null): Promise<DiskChange> {
+// Periodic probes usually use metadata. An explicit content check keeps using bytes until that change is resolved.
+export async function readFolderUpdate(source: FolderSource, previous: FolderUpdate | null,
+    versionsToCache: Map<string, string>, verifyContents = false): Promise<DiskChange> {
     const {directory, versions} = source;
     try {
         const [assets, extensions, project] = await Promise.all([
@@ -409,22 +410,31 @@ export async function readFolderUpdate(source: FolderSource, previous: FolderUpd
         ]);
         const [assetNames, extensionNames] = await Promise.all([readNames(assets), readNames(extensions)]);
         if (!sameNames(assetNames, source.bytes.keys()) || !sameNames(extensionNames, source.extensionBytes.keys())) return 'structure';
+        const unchangedEntry = async (dir: FileSystemDirectoryHandle | null, name: string, path: string, bytes: Uint8Array) => {
+            const file = await getFile(dir, name);
+            const version = fileVersion(file);
+            if (!verifyContents) return version === versions.get(path);
+            if (!sameBytes(await fileBytes(file), bytes)) return false;
+            if (version !== versions.get(path)) versionsToCache.set(path, version);
+            return true;
+        };
         const unchanged = await Promise.all([
-            ...[manifestFile, extensionsFile, ...source.files.has(paletteFile) ? [paletteFile] : []]
-                .map(async name => fileVersion(await getFile(directory, name)) === versions.get(name)),
-            ...[...assetNames].map(async name => fileVersion(await getFile(assets, name)) === versions.get(`assets/${name}`)),
-            ...[...extensionNames].map(async name => fileVersion(await getFile(extensions, name)) === versions.get(`extensions/${name}`))
+            ...[...source.files].filter(([name]) => name !== projectFile)
+                .map(([name, bytes]) => unchangedEntry(directory, name, name, bytes)),
+            ...[...source.bytes].map(([name, bytes]) => unchangedEntry(assets, name, `assets/${name}`, bytes)),
+            ...[...source.extensionBytes].map(([name, bytes]) => unchangedEntry(extensions, name, `extensions/${name}`, bytes))
         ]);
         if (unchanged.includes(false)) return 'structure';
         const version = fileVersion(project);
-        if (version === versions.get(projectFile)) return null;
-        if (previous?.version === version) return previous;
+        if (!verifyContents && version === versions.get(projectFile)) return null;
+        if (!verifyContents && previous?.version === version) return previous;
         const bytes = await fileBytes(project);
         // An editor may update the timestamp without changing the bytes, including our own save.
         if (sameBytes(bytes, source.files.get(projectFile)!)) {
-            versions.set(projectFile, version);
+            if (version !== versions.get(projectFile)) versionsToCache.set(projectFile, version);
             return null;
         }
+        if (previous?.version === version && sameBytes(bytes, previous.bytes)) return previous;
         const updated = parseProject(new TextDecoder('utf-8', {fatal: true}).decode(bytes));
         if (!equal(source.project.extensionURLs, updated.extensionURLs)) return 'structure';
         return {version, bytes, project: updated};
@@ -501,7 +511,7 @@ export const projectAssets = (project: Project) => {
             for (const entry of entries) {
                 if (!isObject(entry) || typeof entry.assetId !== 'string' || !/^[a-f0-9]{32}$/u.test(entry.assetId) ||
                     typeof entry.dataFormat !== 'string' || entry.md5ext !== `${entry.assetId}.${entry.dataFormat}`) {
-                    return unsupported('Invalid asset reference');
+                    return unsupported('Invalid asset reference', 'asset');
                 }
                 const supported = kind === 'sounds' ? /^(wav|mp3)$/u.test(entry.dataFormat) :
                     /^(svg|png|bmp|jpg|jpeg|gif)$/u.test(entry.dataFormat);

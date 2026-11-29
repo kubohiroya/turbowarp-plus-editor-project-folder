@@ -6,6 +6,8 @@ import {applyBlockReload, planBlockReload} from './block-reload.js';
 import type {ReloadTarget} from './block-reload.js';
 import {applyScriptReload, planScriptReload} from './script-reload.js';
 import type {DeserializeBlocks, ScriptReloadTarget} from './script-reload.js';
+import {applyAssetReload, changedAssetLists, planAssetReload, sameFolderContents} from './asset-reload.js';
+import type {AssetReloadLoaders} from './asset-reload.js';
 import {createProjectFolder} from './create-folder.js';
 import {editorDirectory, parseExplorerState, readExplorerState, screenStateFile, writeExplorerState} from './explorer-state.js';
 import type {ExplorerTreeState} from './explorer-state.js';
@@ -98,6 +100,7 @@ export interface FolderVM {
     quit(): void;
     loadProject(project: string, options?: {replaceLegacyExtensions: boolean}): Promise<unknown>;
     toJSON(target?: string, options?: {allowOptimization: boolean}): string;
+    emitTargetsUpdate?(emitProjectChanged: boolean): void;
     assets?: readonly (Asset | null | undefined)[];
     renderer?: {draw(): void};
 }
@@ -135,6 +138,7 @@ export interface FolderHost {
          * changed scripts in place; without it they need the whole project reloaded.
          */
         deserializeBlocks?: DeserializeBlocks;
+        assetLoaders?: AssetReloadLoaders;
         /**
          * Shows the comparisons in `request` and resolves with the chosen action's id, or `null` when closed.
          * With it, unsaved edits are compared with the folder before the user chooses to replace them.
@@ -153,18 +157,22 @@ export type ComparisonRequest = {
 /** The last version loaded or saved, the Editor's edits as Save would write them, and the folder now. */
 export type Comparison = {base: string; editor: string | null; disk: string | null};
 
-// `stable` turns true once two scans see the same file version, so consecutive writes settle before auto-apply.
+// `stable` turns true when a second scan confirms the pending change.
 type Edits = {kind: 'values'; changes: ReturnType<typeof planBlockReload>} |
-    {kind: 'scripts'; changes: ReturnType<typeof planScriptReload>};
-type PendingUpdate = {update: FolderUpdate; edits: Edits | null; stable: boolean};
-type Pending = PendingUpdate | 'structure' | 'waiting';
+    {kind: 'scripts'; changes: ReturnType<typeof planScriptReload>} |
+    {kind: 'assets'; changes: ReturnType<typeof planAssetReload>};
+type AssetReloadReason = 'assetScope' | 'assetLoadFailed' | 'assetValidation';
+type PendingUpdate = {update: FolderUpdate; edits: Edits | null; stable: boolean; source?: FolderSource; reason?: AssetReloadReason};
+type Pending = PendingUpdate | 'structure' | 'waiting' | 'asset-waiting' | 'asset-invalid';
 /** The folder to open, and the folder the user chose for it, which defaults to `directory`. */
 export type Chosen = {directory: FileSystemDirectoryHandle; root?: FileSystemDirectoryHandle};
 type Session = {source: FolderSource; root: FileSystemDirectoryHandle; baseline: Project; ids: string[] | undefined;
     stage: object; pending: Pending | null; screenStateText: string | undefined;
-    screenStateCache?: Extract<ReadableScreenState, {kind: 'present'}>; pendingScreenSave?: number};
+    verifyContents?: boolean; screenStateCache?: Extract<ReadableScreenState, {kind: 'present'}>; pendingScreenSave?: number};
+export type ExternalChangeCheck = 'changed' | 'unchanged' | 'unavailable';
 /**
- * `ready`: the change can be applied in place: values and positions, or with `deserializeBlocks`, whole scripts. `full`: the change needs the whole project reloaded.
+ * `ready`: the change can be applied in place: values, positions, scripts or asset replacements.
+ * `full`: the change needs the whole project reloaded.
  * `waiting`: an external write looks incomplete and is checked again. `dirty`, `running` and `busy` hold the change.
  */
 export type ReloadState = 'ready' | 'full' | 'waiting' | 'dirty' | 'running' | 'busy' | null;
@@ -417,28 +425,80 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
             return null;
         }
     };
-    const readUpdate = async (session: Session): Promise<Session['pending']> => {
+    const readAssetUpdate = async (source: FolderSource, previous: Pending | null,
+        versionsToCache: Map<string, string>): Promise<Session['pending']> => {
+        const storage = vm.runtime.storage;
+        let next: FolderSource;
+        try {
+            next = await readFolder(source.directory, storage);
+        } catch (error) {
+            if (error instanceof FolderError) {
+                if (error.reason !== 'asset') return 'structure';
+                return previous === 'asset-waiting' || previous === 'asset-invalid' ? 'asset-invalid' : 'asset-waiting';
+            }
+            return 'waiting';
+        }
+        if (sameFolderContents(source, next)) {
+            for (const [path, version] of next.versions) versionsToCache.set(path, version);
+            return null;
+        }
+        if (previous && typeof previous === 'object' && previous.source && sameFolderContents(previous.source, next)) {
+            return {...previous, source: next, stable: true};
+        }
+        if (!changedAssetLists(source.project, next.project)) return 'structure';
+        const update = {project: next.project, bytes: next.files.get(projectFile)!, version: next.versions.get(projectFile)!};
+        try {
+            return {update, edits: {kind: 'assets', changes: planAssetReload(source, next, storage)},
+                source: next, stable: false};
+        } catch (error) {
+            if (!(error instanceof FolderError)) throw error;
+            return {update, edits: null, source: next, stable: true, reason: 'assetScope'};
+        }
+    };
+    const readUpdate = async (session: Session, versionsToCache: Map<string, string>,
+        verifyContents = session.verifyContents): Promise<Session['pending']> => {
         const previous = typeof session.pending === 'object' ? session.pending : null;
-        const update = await readFolderUpdate(session.source, previous?.update ?? null);
+        const update = await readFolderUpdate(session.source, previous?.update ?? null, versionsToCache, verifyContents);
+        if (host.blockReload?.assetLoaders && (update === 'structure' ||
+            (update && typeof update !== 'string' && changedAssetLists(session.source.project, update.project)))) {
+            return readAssetUpdate(session.source, session.pending, versionsToCache);
+        }
         if (!update || typeof update === 'string') return update;
         if (previous?.update === update) return {...previous, stable: true};
         return {update, edits: planEdits(session.source.project, update.project), stable: false};
     };
     const reloadKind = (): ReloadKind => {
         const pending = current?.pending;
-        if (!pending || pending === 'waiting') return null;
-        return pending === 'structure' || pending.edits === null ? 'full' : 'partial';
+        if (!pending || pending === 'waiting' || pending === 'asset-waiting') return null;
+        return pending === 'structure' || pending === 'asset-invalid' || pending.edits === null ? 'full' : 'partial';
     };
     const reloadState = (): ReloadState => {
         const pending = current?.pending;
         if (!pending) return null;
         if (busy) return 'busy';
-        if (pending === 'waiting') return 'waiting';
+        if (pending === 'waiting' || pending === 'asset-waiting') return 'waiting';
         if (host.isProjectDirty()) return 'dirty';
         if (host.blockReload?.isRunning()) return 'running';
         return reloadKind() === 'full' ? 'full' : 'ready';
     };
     const canApply = () => !host.isProjectDirty() && !host.blockReload?.isRunning();
+    const scan = (session: Session, readScreen?: Promise<ScreenStateRead>, verifyContents = session.verifyContents) => {
+        const {baseline, source} = session;
+        const previousScreenState = session.screenStateText;
+        const versionsToCache = new Map<string, string>();
+        scanning = Promise.all([readUpdate(session, versionsToCache, verifyContents), readScreen]).then(([pending, disk]) => {
+            if (current !== session || session.baseline !== baseline || session.source !== source || busy ||
+                vm.runtime.getTargetForStage() !== session.stage) return false;
+            for (const [path, version] of versionsToCache) source.versions.set(path, version);
+            session.pending = pending;
+            session.verifyContents = pending !== null && verifyContents;
+            if (disk && !pending && session.screenStateText === previousScreenState && !host.isProjectDirty()) {
+                applyScreenStateUpdate(session, disk);
+            }
+            return false;
+        }).finally(() => {scanning = null;});
+        return scanning;
+    };
     return {
         detach() {setCurrent(null);},
         /** Calls `listener` when a folder opens or closes, and after a save. Returns the function that stops it. */
@@ -498,6 +558,11 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
         get busy() {return busy;},
         get reloadState() {return reloadState();},
         get reloadKind() {return reloadKind();},
+        get reloadReason(): AssetReloadReason | undefined {
+            const pending = current?.pending;
+            return pending === 'asset-waiting' || pending === 'asset-invalid' ? 'assetValidation' :
+                typeof pending === 'object' ? pending?.reason : undefined;
+        },
         /** A partial change that has stayed the same across two scans and may be applied without asking. */
         get canAutoReload() {
             const pending = current?.pending;
@@ -506,12 +571,12 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
         /** True while a change is new or looks incomplete, so a host can look again sooner than its interval. */
         get settling() {
             const pending = current?.pending;
-            return pending === 'waiting' || (typeof pending === 'object' && pending !== null && !pending.stable);
+            return pending === 'waiting' || pending === 'asset-waiting' || (typeof pending === 'object' && pending !== null && !pending.stable);
         },
-        /** Identifies the pending project file version, so a host can attempt an automatic apply only once. */
-        get pendingVersion() {
+        /** Identifies the pending contents, including successive changes with identical file metadata. */
+        get pendingUpdate() {
             const pending = current?.pending;
-            return typeof pending === 'object' && pending !== null ? pending.update.version : null;
+            return typeof pending === 'object' && pending !== null ? pending.update : null;
         },
         get directory() {return current?.source.directory ?? null;},
         /** The folder the user chose: `directory` itself, unless a host gave another one to `openDirectory`. */
@@ -555,6 +620,25 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
             }
             return current === session ? {base, editor, disk} : null;
         },
+        async checkForChanges(): Promise<ExternalChangeCheck> {
+            const session = current;
+            if (disposed || busy || !session || !host.blockReload) return 'unavailable';
+            // Keep a manual check distinct from an in-flight metadata probe.
+            while (scanning) await scanning;
+            if (disposed || current !== session || busy) return 'unavailable';
+            const baseline = session.baseline;
+            const previousScreenState = session.screenStateText;
+            let readScreen: Promise<ScreenStateRead> | undefined;
+            if (host.screenState?.applyFolderUpdate) {
+                // An unapplied workspace change must be read again once the project is ready for it.
+                session.screenStateCache = undefined;
+                if (!host.isProjectDirty()) readScreen = readScreenState(session.source.directory);
+            }
+            await scan(session, readScreen, true);
+            if (disposed || current !== session || session.baseline !== baseline || busy ||
+                vm.runtime.getTargetForStage() !== session.stage) return 'unavailable';
+            return session.pending || session.screenStateText !== previousScreenState ? 'changed' : 'unchanged';
+        },
         refresh(force = false, retrySave = (save: () => Promise<ScreenStateSave>) => save()): Promise<boolean> {
             forceScreenRead ||= force;
             if (disposed || busy || !current || !host.blockReload) return Promise.resolve(false);
@@ -573,55 +657,86 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
                 }).finally(() => {busy = false; scanning = null;});
                 return scanning;
             }
-            const baseline = session.baseline;
-            const previousScreenState = session.screenStateText;
             let readScreen: Promise<ScreenStateRead> | undefined;
             if (host.screenState?.applyFolderUpdate && !host.isProjectDirty()) {
                 if (forceScreenRead) session.screenStateCache = undefined;
                 forceScreenRead = false;
                 readScreen = readScreenState(session.source.directory, session.screenStateCache);
             }
-            scanning = Promise.all([readUpdate(session), readScreen]).then(([pending, disk]) => {
-                if (current !== session || session.baseline !== baseline || busy) return false;
-                session.pending = pending;
-                if (disk && !pending && session.screenStateText === previousScreenState && !host.isProjectDirty()) {
-                    applyScreenStateUpdate(session, disk);
-                }
-                return false;
-            }).finally(() => {scanning = null;});
-            return scanning;
+            return scan(session, readScreen);
         },
         async reload(): Promise<boolean> {
             if (!current || reloadState() !== 'ready' || !host.blockReload) return false;
+            const {blockReload} = host;
             const session = current;
+            const before = session.pending;
+            if (!before || typeof before !== 'object') return false;
             active(session);
             busy = true;
             try {
                 const editRevision = revision;
-                const pending = await readUpdate(session);
+                const versionsToCache = new Map<string, string>();
+                const pending = await readUpdate(session, versionsToCache);
                 if (current !== session || disposed || vm.runtime.getTargetForStage() !== session.stage) return false;
+                for (const [path, version] of versionsToCache) session.source.versions.set(path, version);
                 session.pending = pending;
-                if (!pending || typeof pending === 'string' || pending.edits === null || editRevision !== revision || !canApply()) {
+                session.verifyContents = pending !== null && session.verifyContents;
+                if (!pending || typeof pending === 'string' || pending.update !== before.update || pending.edits === null ||
+                    editRevision !== revision || !canApply()) {
                     return false;
                 }
-                let targets: readonly ReloadTarget[];
+                let targets: readonly ReloadTarget[] = [];
+                const {edits} = pending;
                 try {
-                    const {edits} = pending;
-                    targets = edits.kind === 'values' ? applyBlockReload(vm.runtime.targets ?? [], edits.changes) :
-                        applyScriptReload((vm.runtime.targets ?? []) as readonly ScriptReloadTarget[], edits.changes,
-                            host.blockReload.deserializeBlocks!);
+                    if (edits.kind === 'assets') {
+                        const mayApply = () => current === session && !disposed && vm.runtime.getTargetForStage() === session.stage &&
+                            editRevision === revision && canApply();
+                        let stale = false;
+                        const source = pending.source!;
+                        const applied = await applyAssetReload(vm.runtime, blockReload.assetLoaders!, edits.changes,
+                            session.baseline, session.ids, async () => {
+                                if (!mayApply()) return false;
+                                try {
+                                    await assertFolderUnchanged(source);
+                                } catch {
+                                    stale = true;
+                                    return false;
+                                }
+                                return mayApply();
+                            }, () => vm.emitTargetsUpdate?.(false), touched => {
+                                const baseline = snapshot();
+                                const ids = identify(baseline);
+                                blockReload.onApplied(touched);
+                                return {targets: touched, baseline, ids};
+                            });
+                        if (!applied) {
+                            if (stale && current === session) session.pending = 'asset-waiting';
+                            return false;
+                        }
+                        ({baseline: session.baseline, ids: session.ids} = applied.result);
+                        session.source = source;
+                    } else {
+                        targets = edits.kind === 'values' ? applyBlockReload(vm.runtime.targets ?? [], edits.changes) :
+                            applyScriptReload((vm.runtime.targets ?? []) as readonly ScriptReloadTarget[], edits.changes,
+                                blockReload.deserializeBlocks!);
+                        session.baseline = snapshot();
+                        session.ids = identify(session.baseline);
+                        session.source.project = pending.update.project;
+                        session.source.files.set(projectFile, pending.update.bytes);
+                        session.source.versions.set(projectFile, pending.update.version);
+                    }
                 } catch (error) {
                     // After a refused or failed in-place change, offer the whole reload instead of retrying it.
+                    if (edits.kind === 'assets') {
+                        if (current === session) session.pending = {...pending, edits: null, reason: 'assetLoadFailed'};
+                        return false;
+                    }
                     session.pending = {...pending, edits: null};
                     throw error;
                 }
-                session.baseline = snapshot();
-                session.ids = identify(session.baseline);
-                session.source.project = pending.update.project;
-                session.source.files.set(projectFile, pending.update.bytes);
-                session.source.versions.set(projectFile, pending.update.version);
                 session.pending = null;
-                host.blockReload.onApplied(targets);
+                session.verifyContents = false;
+                if (edits.kind !== 'assets') blockReload.onApplied(targets);
                 notify();
                 return true;
             } finally {
@@ -635,12 +750,17 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
          */
         reloadAll(confirmReplace: () => boolean): Promise<OpenResult> {
             const session = current;
-            if (!session || !session.pending || session.pending === 'waiting' || host.blockReload?.isRunning()) {
+            if (!session || !session.pending || session.pending === 'waiting' || session.pending === 'asset-waiting' ||
+                host.blockReload?.isRunning()) {
                 return Promise.resolve('cancelled');
             }
             // The open folder is a project folder already; when it no longer is one, the error tells what is missing.
             return openFrom(() => Promise.resolve(current === session ? {directory: session.source.directory, root: session.root} : null),
-                confirmReplace, directory => readFolder(directory, vm.runtime.storage));
+                confirmReplace, async directory => {
+                    const source = await readFolder(directory, vm.runtime.storage);
+                    await assertFolderUnchanged(source);
+                    return source;
+                }, () => current === session && !host.blockReload?.isRunning());
         },
         /**
          * `pick` gives the folder to open and, when a host located the project in another folder the user chose, that
@@ -799,6 +919,7 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
                 session.baseline = edited;
                 session.ids = ids;
                 session.pending = null;
+                session.verifyContents = false;
                 const screenState = await finishSave(session, saveRevision);
                 notify();
                 return {status: 'saved', sourceRemoved: extensionSave.sourceRemoved, screenState};

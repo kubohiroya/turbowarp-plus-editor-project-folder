@@ -300,6 +300,23 @@ test('an unchanged workspace only reads metadata, and a watch notification reche
     assert.equal(disk.workspaceReads, 2);
 });
 
+test('a manual project check reads workspace contents with the same metadata without writing', async t => {
+    const initial = saved({blockPalette: {stage: {groups: ['sound']}}});
+    const changed = saved({blockPalette: {stage: {groups: ['looks']}}});
+    const disk = folder(initial);
+    const screen = screenState();
+    const updates = [];
+    screen.applyFolderUpdate = (before, next) => {updates.push([before, next]); return true;};
+    const app = editor(screen, true);
+    t.after(() => app.mounted.dispose());
+    assert.equal(await app.mounted.openDirectory(disk.directory, () => true), 'opened');
+    disk.replace(changed, true);
+    assert.equal(await app.mounted.checkForExternalChanges(), 'changed');
+    assert.deepEqual(updates, [[initial, changed]]);
+    assert.equal(await app.mounted.checkForExternalChanges(), 'unchanged');
+    assert.deepEqual(disk.writes, []);
+});
+
 for (const locked of ['metadata', 'contents']) {
     test(`a workspace lock during ${locked} defers only the workspace write and retries after unlock`, async t => {
         const initial = saved({drawer: 'project'});

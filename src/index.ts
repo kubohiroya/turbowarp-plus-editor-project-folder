@@ -7,13 +7,15 @@ import {openBrowserProjects} from './browser-projects.js';
 import type {BrowserProjects} from './browser-projects.js';
 import {chooseBrowserProject} from './browser-project-dialog.js';
 import {folderNotEmptyMessage, notProjectFolderMessage, showFolderNotEmptyDialog, showNotProjectFolderDialog} from './not-project-dialog.js';
-import type {Chosen, FolderHost, FolderVM, OpenResult, PickerWindow} from './session.js';
+import type {Chosen, ExternalChangeCheck, FolderHost, FolderVM, OpenResult, PickerWindow} from './session.js';
 
-export type {Comparison, ComparisonRequest, ComparisonSection, FolderHost, FolderScreenState, FolderVM, OpenResult} from './session.js';
+export type {Comparison, ComparisonRequest, ComparisonSection, ExternalChangeCheck, FolderHost, FolderScreenState,
+    FolderVM, OpenResult} from './session.js';
 export type {ReloadTarget} from './block-reload.js';
 export {followProjectFolder} from './folder-registry.js';
 export type {FollowedFolder, ProjectFolderLocation} from './folder-registry.js';
 export type {DeserializeBlocks} from './script-reload.js';
+export type {AssetReloadLoaders} from './asset-reload.js';
 export {createProjectFolder, projectFolderOverwriteWarning} from './create-folder.js';
 export {openBrowserProjects} from './browser-projects.js';
 export type {BrowserProject, BrowserProjects, BrowserStorageState} from './browser-projects.js';
@@ -37,6 +39,7 @@ const messages = {
         unsupported: 'This project or edit cannot be saved to a project folder yet.',
         failed: 'Could not access the project folder.',
         external: 'External changes detected.', reload: 'Reload from Disk', reloaded: 'Changes loaded from disk.',
+        checkForChanges: 'Check for External Changes', noExternalChanges: 'No external changes found.',
         reloadAll: 'Reload Whole Project', discard: 'Discard Edits and Reload…',
         discardConfirm: 'Discard your unsaved edits and load the project from the folder?',
         compare: 'Compare and Choose…', compareTitle: 'External changes and your unsaved edits',
@@ -47,7 +50,10 @@ const messages = {
         dirty: 'You have unsaved edits.', running: 'Stop the project before reloading.',
         runningAuto: 'The changes load when the project stops.', busy: 'Please wait for the current operation.',
         waiting: 'Waiting for the external write to finish.',
-        full: 'These changes need the whole project to be reloaded.'
+        full: 'These changes need the whole project to be reloaded.',
+        assetScope: 'In-place replacement requires the same costume and sound slots and no changes to other project data.',
+        assetLoadFailed: 'The editor could not prepare the replacement assets for the current targets.',
+        assetValidation: 'The asset files and project references do not yet match.'
     },
     ja: {
         open: 'フォルダを開く…', save: 'プロジェクトフォルダに保存', openBrowser: 'ブラウザーに保存したフォルダを開く…',
@@ -62,6 +68,7 @@ const messages = {
         unsupported: 'この作品または編集は、まだプロジェクトフォルダに保存できません。',
         failed: 'プロジェクトフォルダにアクセスできませんでした。',
         external: '外部変更あり', reload: 'ディスクから再読み込み', reloaded: 'ディスクの変更を読み込みました。',
+        checkForChanges: '外部変更を確認', noExternalChanges: '外部変更はありません。',
         reloadAll: '作品全体を再読み込み', discard: '編集を破棄して再読み込み…',
         discardConfirm: '未保存の編集を破棄して、フォルダの作品を読み込みますか？',
         compare: '比較して選ぶ…', compareTitle: '外部の変更と未保存の編集',
@@ -72,7 +79,10 @@ const messages = {
         dirty: '未保存の編集があります。', running: '作品を停止してから再読み込みできます。',
         runningAuto: '作品の停止後に反映します。', busy: '処理が終わるまでお待ちください。',
         waiting: '外部の書き込みが終わるのを待っています。',
-        full: 'この変更は作品全体の再読み込みが必要です。'
+        full: 'この変更は作品全体の再読み込みが必要です。',
+        assetScope: '部分反映には、コスチュームと音の名前と並びが同じで、作品の他のデータに変更がないことが必要です。',
+        assetLoadFailed: '現在のステージやスプライトに差し替え素材を読み込めませんでした。',
+        assetValidation: '素材ファイルと作品内の参照がまだ一致していません。'
     }
 };
 
@@ -85,6 +95,7 @@ interface MenuProps {
     onRequestClose(): void;
 }
 type MenuEntry = {session: ReturnType<typeof createFolderSession>; open(locale: string): void; save(locale: string): void;
+    checkForChanges?(locale: string): Promise<ExternalChangeCheck>;
     /** Opens a folder kept in this browser, wherever the browser's folders are available. */
     openBrowser?(locale: string): void;
     /** Whether the browser can pick folders on the device; without it, Open uses the browser's folders. */
@@ -231,6 +242,7 @@ export function mountProjectFolder({vm, document, host, locale = 'en', autoReloa
     const notProject = (locale: string) => showNotProjectFolderDialog({document, locale})
         .catch(() => report(notProjectFolderMessage(locale)));
     let stopWatching: (() => void) | undefined;
+    let checkForChanges: MenuEntry['checkForChanges'];
     let renderReload = () => {};
     if (host.blockReload) {
         const message = messageFor(locale);
@@ -275,20 +287,20 @@ export function mountProjectFolder({vm, document, host, locale = 'en', autoReloa
             }
         };
         let settle: number | undefined;
-        let autoTried: string | null = null;
+        let autoTried: typeof session.pendingUpdate = null;
         let observed: FileSystemDirectoryHandle | null = null;
         let observer: InstanceType<NonNullable<ObserverWindow['FileSystemObserver']>> | null = null;
         const apply = (run: () => Promise<boolean | string>) => {
             const done = run();
             renderReload();
             void done.then(result => {if (result === true || result === 'opened') report(message.reloaded);}, error => fail(locale, error))
-                .finally(renderReload);
+                .finally(renderAfterScan);
         };
         renderReload = () => {
             const state = session.reloadState;
             const kind = session.reloadKind;
-            if (autoReload && session.canAutoReload && session.pendingVersion !== autoTried) {
-                autoTried = session.pendingVersion;
+            if (autoReload && session.canAutoReload && session.pendingUpdate !== autoTried) {
+                autoTried = session.pendingUpdate;
                 apply(() => session.reload());
                 return;
             }
@@ -300,13 +312,33 @@ export function mountProjectFolder({vm, document, host, locale = 'en', autoReloa
             if (button.textContent !== action) button.textContent = action;
             const detail = !state || state === 'ready' ? '' :
                 state === 'running' && kind === 'partial' && autoReload ? message.runningAuto : message[state];
-            const label = detail ? `${message.external} ${detail}` : message.external;
+            const reason = session.reloadReason;
+            const label = [message.external, detail, reason && message[reason]].filter(Boolean).join(' ');
             if (text.textContent !== label) text.textContent = label;
             const directory = session.directory;
             if (observer && observed !== directory) {
                 observer.disconnect();
                 observed = directory;
                 if (directory) observer.observe(directory, {recursive: true}).catch(() => {});
+            }
+        };
+        const renderAfterScan = () => {
+            renderReload();
+            // Look again soon after a new or incomplete change instead of waiting for the next interval.
+            if (session.settling) schedule(500);
+        };
+        checkForChanges = async language => {
+            try {
+                const result = await session.checkForChanges();
+                const labels = messageFor(language);
+                if (result === 'unchanged') report(labels.noExternalChanges);
+                else if (result === 'unavailable' && session.busy) report(labels.busy);
+                return result;
+            } catch (error) {
+                fail(language, error);
+                return 'unavailable';
+            } finally {
+                renderAfterScan();
             }
         };
         let workspaceNotification = false;
@@ -320,9 +352,7 @@ export function mountProjectFolder({vm, document, host, locale = 'en', autoReloa
                 return host.saveWithLock?.(locked) ?? locked();
             }).then(workspaceSaved => {
                 if (workspaceSaved) report(message.workspaceSaved);
-                renderReload();
-                // Look again soon after a new or incomplete change instead of waiting for the next interval.
-                if (session.settling) schedule(500);
+                renderAfterScan();
             }, error => fail(locale, error));
         };
         const schedule = (delay: number) => {
@@ -367,6 +397,7 @@ export function mountProjectFolder({vm, document, host, locale = 'en', autoReloa
     const menu: MenuEntry = {
         deviceFolders: typeof devicePicker === 'function',
         session,
+        checkForChanges,
         open(locale) {
             const message = messageFor(locale);
             session.open(options => pickDirectory(options), () => view.confirm(message.replace))
@@ -437,6 +468,9 @@ export function mountProjectFolder({vm, document, host, locale = 'en', autoReloa
         unsavedPaths: () => session.unsavedPaths(),
         readUnsavedFile: (path: string) => session.readUnsavedFile(path),
         subscribeEdits: (listener: () => void) => session.subscribeEdits(listener),
+        /** Checks the open project files by content and presents changes through the normal reload flow. */
+        checkForExternalChanges: (language = locale): Promise<ExternalChangeCheck> =>
+            checkForChanges?.(language) ?? Promise.resolve('unavailable'),
         save: () => withBrowserProject(session.directory, () => session.save()).finally(renderReload),
         /** Leaves the saved resource intact when another project or a catalog operation replaces it. */
         detach: () => session.detach(),
@@ -586,12 +620,17 @@ export function mountProjectFolder({vm, document, host, locale = 'en', autoReloa
 export function projectFolderActions(vm: FolderVM, locale = 'en') {
     const entry = menus.get(vm);
     if (!entry) return undefined;
+    const check = entry.checkForChanges;
     return {
         open: () => entry.open(locale),
         openBrowser: entry.openBrowser ? () => entry.openBrowser!(locale) : undefined,
         /** Whether Open can pick a folder on the device. Safari and Firefox cannot, so hosts show Open as unavailable. */
         deviceFolders: entry.deviceFolders,
         save: entry.session.canSave ? () => entry.save(locale) : undefined,
+        checkForExternalChanges: entry.session.canSave && check ? {
+            label: (locale.startsWith('ja') ? messages.ja : messages.en).checkForChanges,
+            run: () => check(locale)
+        } : undefined,
         detach: () => entry.session.detach()
     };
 }
@@ -602,7 +641,7 @@ export function renderProjectFolderMenu(createElement: MenuElement, {
     const entry = menus.get(vm);
     if (!entry) return null;
     const labels = locale.startsWith('ja') ? messages.ja : messages.en;
-    const item = (action: 'open' | 'openBrowser' | 'save') => {
+    const item = (action: 'open' | 'openBrowser' | 'save' | 'checkForChanges') => {
         // Without the device's folder picker, Open is shown but unavailable; the browser's folders have their own item.
         if (action === 'open' && !entry.deviceFolders) {
             return createElement(MenuItem, {command: `project-folder-${action}`},
@@ -619,7 +658,8 @@ export function renderProjectFolderMenu(createElement: MenuElement, {
             }}, labels[action]));
     };
     return createElement(MenuSection, null, item('open'), entry.openBrowser ? item('openBrowser') : null,
-        entry.session.canSave ? item('save') : null);
+        entry.session.canSave ? item('save') : null,
+        entry.session.canSave && entry.checkForChanges ? item('checkForChanges') : null);
 }
 export {parseExplorerState, readExplorerState, subscribeExplorerState, writeExplorerState} from './explorer-state.js';
 export type {ExplorerTreeState} from './explorer-state.js';
