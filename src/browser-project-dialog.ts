@@ -237,10 +237,11 @@ export function chooseBrowserProject({document, projects, locale = 'en', purpose
             for (const project of stored) {
                 const item = document.createElement('li');
                 item.dataset.browserProject = project.id;
-                Object.assign(item.style, {display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap',
+                Object.assign(item.style, {display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 32px',
+                    alignItems: 'center', gap: '0.75rem',
                     padding: '0.5rem', border: '1px solid GrayText', borderRadius: '0.375rem'});
                 const text = document.createElement('div');
-                Object.assign(text.style, {flex: '1', minWidth: '10rem'});
+                text.style.minWidth = '0';
                 const name = document.createElement('strong');
                 name.textContent = project.title;
                 name.style.overflowWrap = 'anywhere';
@@ -259,13 +260,19 @@ export function chooseBrowserProject({document, projects, locale = 'en', purpose
                 const button = (label: string, icon: keyof typeof actionIcons, action: () => Promise<void>) => {
                     const element = document.createElement('button');
                     element.type = 'button';
-                    Object.assign(element.style, {display: 'inline-flex', alignItems: 'center', gap: '0.375rem'});
-                    element.append(actionIcon(document, icon), document.createTextNode(label));
+                    element.setAttribute('aria-label', label);
+                    element.title = label;
+                    element.dataset.browserProjectAction = icon;
+                    Object.assign(element.style, {display: 'inline-grid', placeItems: 'center',
+                        width: '32px', height: '32px', padding: '0', boxSizing: 'border-box'});
+                    element.append(actionIcon(document, icon));
                     element.addEventListener('click', () => void run(action));
                     return element;
                 };
                 const actions = document.createElement('div');
-                Object.assign(actions.style, {display: 'flex', flexWrap: 'wrap', justifyContent: 'end', gap: '0.5rem'});
+                actions.setAttribute('role', 'group');
+                actions.setAttribute('aria-label', project.title);
+                Object.assign(actions.style, {display: 'flex', flexDirection: 'column', gap: '4px'});
                 actions.append(
                     // The project is at the root of the stored folder, as on the device. A folder kept by an earlier
                     // version, with its project in project/, moves it there first.
@@ -294,7 +301,6 @@ export function chooseBrowserProject({document, projects, locale = 'en', purpose
                         const info = root && await describeRepository!(root);
                         if (settled || current !== generation || !item.isConnected) continue;
                         if (!info) {details.remove(); continue;}
-                        item.style.display = 'grid';
                         details.replaceChildren();
                         const identity = document.createElement('div');
                         identity.textContent = (locale.startsWith('ja') ? 'リポジトリ: ' : 'Repository: ') + (info.name ?? 'Local Git');
