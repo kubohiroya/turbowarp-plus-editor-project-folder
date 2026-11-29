@@ -264,3 +264,44 @@ test('Chromium: the device choice saves to the selected handle and keeps browser
     assert.equal(await page.evaluate(() => subject.folder.directory.name), 'device-fixture');
     assert.equal(await page.evaluate(() => subject.folder.root.name), 'device-fixture');
 });
+
+test('an OPFS save rejected for quota keeps the stored project and lets the editor retry', async t => {
+    const server = await serveEditorRuntime({script: fileURLToPath(new URL('./browser-projects-page.js', import.meta.url))});
+    const browser = await chromium.launch({headless: true});
+    t.after(async () => {await browser.close(); await server.close();});
+    const page = await browser.newPage();
+    await page.goto(server.url);
+    await page.evaluate(project => setup({project, withoutPicker: true}), project);
+    await page.evaluate(() => {void subject.create('Quota save fixture', 'browser');});
+    await page.locator('dialog[data-browser-projects="create"]').getByRole('button', {name: '作成', exact: true}).click();
+    await expect.poll(() => page.evaluate(() => subject.created)).toBe('opened');
+    const [stored] = await page.evaluate(() => subject.projects.list());
+    const before = await page.evaluate(id => subject.storedProject(id), stored.id);
+    await page.evaluate(() => {
+        const prototype = FileSystemFileHandle.prototype;
+        const createWritable = prototype.createWritable;
+        prototype.createWritable = async function (...args) {
+            const stream = await createWritable.apply(this, args);
+            if (this.name === 'project.source.json') {
+                prototype.createWritable = createWritable;
+                stream.write = async () => {throw new DOMException('Fixture storage limit', 'QuotaExceededError');};
+            }
+            return stream;
+        };
+        subject.runtime.vm.runtime.targets.find(target => !target.isStage).setXY(50, 60);
+        subject.actions().save();
+    });
+    const status = page.locator('[data-project-folder-status]');
+    await expect(status).toContainText('保存容量が足りません。');
+    await expect(status).toContainText('SB3 で書き出す');
+    assert.deepEqual(await page.evaluate(id => subject.storedProject(id), stored.id), before);
+    assert.deepEqual(await page.evaluate(() => {
+        const target = subject.runtime.vm.runtime.targets.find(target => !target.isStage);
+        return [target.x, target.y];
+    }), [50, 60]);
+    await page.evaluate(() => subject.actions().save());
+    await expect(status).toHaveText('プロジェクトフォルダに保存しました。');
+    const saved = await page.evaluate(id => subject.storedProject(id), stored.id);
+    const cat = saved.targets.find(target => target.name === 'Cat');
+    assert.deepEqual([cat.x, cat.y], [50, 60]);
+});

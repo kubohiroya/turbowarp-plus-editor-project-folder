@@ -3,7 +3,7 @@ import {createFolderSession} from './session.js';
 import {createProjectFolder, isProjectFolderEmpty} from './create-folder.js';
 import {registerFolder} from './folder-registry.js';
 import type {ProjectFolderLocation} from './folder-registry.js';
-import {openBrowserProjects} from './browser-projects.js';
+import {isQuotaExceeded, openBrowserProjects} from './browser-projects.js';
 import type {BrowserProjects} from './browser-projects.js';
 import {chooseBrowserProject} from './browser-project-dialog.js';
 import {folderNotEmptyMessage, notProjectFolderMessage, showFolderNotEmptyDialog, showNotProjectFolderDialog} from './not-project-dialog.js';
@@ -36,6 +36,7 @@ const messages = {
         conflict: 'The project folder changed outside the editor or is no longer open. Your edits are still in the editor.',
         unsupported: 'This project or edit cannot be saved to a project folder yet.',
         failed: 'Could not access the project folder.',
+        quota: 'There is not enough free storage to save. Export an SB3 copy of the current project or free up space and try again.',
         external: 'External changes detected.', reload: 'Reload from Disk', reloaded: 'Changes loaded from disk.',
         reloadAll: 'Reload Whole Project', discard: 'Discard Edits and Reload…',
         discardConfirm: 'Discard your unsaved edits and load the project from the folder?',
@@ -61,6 +62,7 @@ const messages = {
         conflict: '外部でフォルダが変更されたか、作品が切り替わりました。編集中の変更はエディターに残っています。',
         unsupported: 'この作品または編集は、まだプロジェクトフォルダに保存できません。',
         failed: 'プロジェクトフォルダにアクセスできませんでした。',
+        quota: '保存容量が足りません。編集中の作品を SB3 で書き出すか、空き容量を確保してもう一度保存してください。',
         external: '外部変更あり', reload: 'ディスクから再読み込み', reloaded: 'ディスクの変更を読み込みました。',
         reloadAll: '作品全体を再読み込み', discard: '編集を破棄して再読み込み…',
         discardConfirm: '未保存の編集を破棄して、フォルダの作品を読み込みますか？',
@@ -224,6 +226,7 @@ export function mountProjectFolder({vm, document, host, locale = 'en', autoReloa
     const messageFor = (locale: string) => locale.startsWith('ja') ? messages.ja : messages.en;
     const fail = (locale: string, error: unknown) => {
         const message = messageFor(locale);
+        if (isQuotaExceeded(error)) {report(message.quota); return;}
         const detail = error instanceof FolderError && error.message !== error.code ? ` (${error.message})` : '';
         report((error instanceof FolderError ? message[error.code] : message.failed) + detail);
     };

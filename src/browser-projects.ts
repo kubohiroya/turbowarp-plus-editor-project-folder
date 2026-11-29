@@ -8,6 +8,10 @@
  *   turbowarp-plus/project-info/<id>.json  its title and times, kept outside the folder so Git never sees them
  */
 
+export function isQuotaExceeded(error: unknown): boolean {
+    return error instanceof DOMException && error.name === 'QuotaExceededError';
+}
+
 export interface BrowserProject {
     id: string;
     title: string;
@@ -189,10 +193,20 @@ export function openBrowserProjects(view: Window): BrowserProjects | null {
             const id = view.crypto.randomUUID().toLowerCase();
             const now = Date.now();
             const project = {id, title: cleanTitle(title), projectPath, createdAt: now, updatedAt: now};
-            const top = await (await folders()).projects.getDirectoryHandle(id, {create: true});
-            let directory = top;
-            for (const part of projectPath ? projectPath.split('/') : []) directory = await directory.getDirectoryHandle(part, {create: true});
-            await writeInfo(project);
+            const {projects: stored, info} = await folders();
+            let top: FileSystemDirectoryHandle | undefined;
+            let directory: FileSystemDirectoryHandle;
+            try {
+                top = await stored.getDirectoryHandle(id, {create: true});
+                directory = top;
+                for (const part of projectPath ? projectPath.split('/') : []) directory = await directory.getDirectoryHandle(part, {create: true});
+                await writeInfo(project);
+            } catch (error) {
+                // This ID is new. Remove any empty metadata or partial folder so a retry starts cleanly.
+                if (top) await stored.removeEntry(id, {recursive: true}).catch(() => {});
+                await info.removeEntry(`${id}.json`).catch(() => {});
+                throw error;
+            }
             // Best effort: the first folder is a good moment to ask, and the answer does not change what happens.
             void projects.persist().catch(() => false);
             return {...project, root: top, directory};

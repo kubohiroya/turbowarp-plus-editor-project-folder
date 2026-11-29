@@ -1,3 +1,4 @@
+import {isQuotaExceeded} from './browser-projects.js';
 import type {BrowserProject, BrowserProjects} from './browser-projects.js';
 import {zipDirectory} from './zip.js';
 
@@ -11,7 +12,12 @@ const messages = {
         empty: 'No project folders are stored in this browser yet.',
         name: 'Name', create: 'Create', open: 'Open', exportZip: 'Export ZIP', remove: 'Delete…', close: 'Close',
         updated: (date: string) => `Updated ${date}`,
-        confirmRemove: (title: string) => `Delete “${title}” from this browser? This cannot be undone. Export a ZIP first to keep a copy.`,
+        confirmRemove: (title: string) => `Delete “${title}” from this browser? This cannot be undone.`,
+        unsent: 'Some local commits are missing from the last fetched GitHub history.',
+        protectCommits: 'Export a ZIP, or open the project to check what needs to be sent.',
+        unconfirmed: 'GitHub sync status could not be confirmed.',
+        beforeDelete: 'To keep a copy, save any open edits and export a ZIP first.',
+        quota: 'Browser storage is full. Export a copy of any folders you want to keep before freeing up space, then try again.',
         failed: 'The browser storage could not be used.'
     },
     ja: {
@@ -23,7 +29,12 @@ const messages = {
         empty: 'このブラウザーには、まだ作品フォルダがありません。',
         name: '名前', create: '作成', open: '開く', exportZip: 'ZIP で書き出す', remove: '削除…', close: '閉じる',
         updated: (date: string) => `更新: ${date}`,
-        confirmRemove: (title: string) => `「${title}」をこのブラウザーから削除しますか？元に戻せません。残すには、先に ZIP で書き出してください。`,
+        confirmRemove: (title: string) => `「${title}」をこのブラウザーから削除しますか？元に戻せません。`,
+        unsent: '最後に取得した GitHub の履歴に含まれないローカルコミットがあります。',
+        protectCommits: 'ZIP で残すか、作品を開いて送信が必要か確認してください。',
+        unconfirmed: 'GitHub への反映状況は未確認です。',
+        beforeDelete: '残したい場合は、編集中の変更を保存してから ZIP で書き出してください。',
+        quota: 'ブラウザーの保存容量が足りません。残したいフォルダは書き出してから空き容量を確保し、もう一度お試しください。',
         failed: 'ブラウザーの保存領域を使えませんでした。'
     }
 };
@@ -165,12 +176,13 @@ export function chooseBrowserProject({document, projects, locale = 'en', purpose
     };
     const fail = (error: unknown) => {
         status.hidden = false;
-        status.textContent = message.failed + (error instanceof Error && error.message ? ` (${error.message})` : '');
+        status.textContent = isQuotaExceeded(error) ? message.quota : message.failed + (error instanceof Error && error.message ? ` (${error.message})` : '');
     };
     let busy = false;
     const run = async (action: () => Promise<void>) => {
         if (busy) return;
         busy = true;
+        status.hidden = true;
         dialog.setAttribute('aria-busy', 'true');
         try {
             await action();
@@ -229,6 +241,7 @@ export function chooseBrowserProject({document, projects, locale = 'en', purpose
             const stored = await projects.list();
             if (settled || current !== generation) return;
             const pending: {project: BrowserProject; item: HTMLElement; details: HTMLElement}[] = [];
+            const repositories = new Map<string, BrowserProjectRepositoryInfo | null>();
             list.replaceChildren();
             if (!stored.length) {
                 const empty = document.createElement('li');
@@ -296,7 +309,11 @@ export function chooseBrowserProject({document, projects, locale = 'en', purpose
                     }),
                     button(message.exportZip, 'exportZip', () => exportBrowserProject(document, projects, project)),
                     button(message.remove, 'remove', async () => {
-                        if (!view.confirm(message.confirmRemove(project.title))) return;
+                        const repository = repositories.get(project.id);
+                        const warning = (repository?.ahead ?? 0) > 0 ? message.unsent :
+                            describeRepository && repository !== null && repository?.ahead === undefined ? message.unconfirmed : '';
+                        const confirmation = [message.confirmRemove(project.title), warning, message.beforeDelete].filter(Boolean).join('\n\n');
+                        if (!view.confirm(confirmation)) return;
                         await projects.remove(project.id);
                         await render();
                         await showUsage();
@@ -314,6 +331,7 @@ export function chooseBrowserProject({document, projects, locale = 'en', purpose
                         const root = await projects.root(project.id);
                         const info = root && await describeRepository!(root);
                         if (settled || current !== generation || !item.isConnected) continue;
+                        repositories.set(project.id, info);
                         if (!info) {details.remove(); continue;}
                         details.replaceChildren();
                         const identity = document.createElement('div');
@@ -348,6 +366,12 @@ export function chooseBrowserProject({document, projects, locale = 'en', purpose
                             (known ? dateFormat.format(checked) : locale.startsWith('ja') ? '未確認' : 'Not checked');
                         note.style.color = 'GrayText';
                         details.append(note);
+                        if ((info.ahead ?? 0) > 0) {
+                            const warning = document.createElement('p');
+                            warning.textContent = message.unsent + ' ' + message.protectCommits;
+                            warning.style.marginBlock = '0.4rem 0';
+                            details.append(warning);
+                        }
                     } catch {
                         if (!settled && current === generation && item.isConnected) {
                             details.textContent = locale.startsWith('ja') ? 'Git の情報を読み込めませんでした。' :

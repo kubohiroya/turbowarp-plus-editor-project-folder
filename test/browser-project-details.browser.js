@@ -35,6 +35,13 @@ test('stored folders retain their save name and show repository identity and loc
     await expect(row).toContainText('リポジトリ: turbowarp-tmp-20261129');
     await expect(row.getByRole('link')).toHaveAttribute('href', 'https://github.com/kubohiroya/turbowarp-tmp-20261129');
     await expect(row).toContainText('main · origin/main: ahead 2 / behind 1');
+    await expect(row).toContainText('最後に取得した GitHub の履歴に含まれないローカルコミットがあります。');
+    let confirmation;
+    page.once('dialog', async prompt => {confirmation = prompt.message(); await prompt.dismiss();});
+    await row.getByRole('button', {name: '削除…', exact: true}).click();
+    assert.match(confirmation, /ローカルコミットがあります/u);
+    assert.match(confirmation, /編集中の変更を保存してから ZIP で書き出し/u);
+    await expect(row).toBeVisible();
     await expect(row.locator('[data-browser-project-checked]')).toHaveText('最終確認：2026/11/29 17:00');
     await expect(dialog.locator(`[data-browser-project="${ids.plain}"] [data-browser-project-repository]`)).toHaveCount(0);
     const broken = dialog.locator(`[data-browser-project="${ids.broken}"]`);
@@ -69,4 +76,24 @@ test('an unknown remote check time is not replaced with the folder update or the
     await row.locator('summary').click();
     await expect(row.locator('[data-browser-project-checked]')).toHaveText('最終確認：未確認');
     await expect(row.locator('time')).toContainText('更新:');
+});
+
+test('a failed OPFS create explains the quota, removes only the incomplete folder and allows retry', async t => {
+    const page = await fixture(t);
+    await page.evaluate(() => openDetails());
+    const dialog = page.locator('dialog[data-browser-projects="open"]');
+    await expect(dialog.locator('li')).toHaveCount(3);
+    await dialog.getByRole('button', {name: '閉じる', exact: true}).click();
+    const before = await page.evaluate(() => storageEntries());
+    await page.evaluate(() => openCreateWithQuotaFailure());
+    const create = page.locator('dialog[data-browser-projects="create"]');
+    await create.getByRole('button', {name: '作成', exact: true}).click();
+    await expect(create.getByRole('alert')).toContainText('ブラウザーの保存容量が足りません。');
+    assert.deepEqual(await page.evaluate(() => storageEntries()), before);
+    await expect(create.getByLabel('名前')).toHaveValue('Quota fixture');
+    await create.getByRole('button', {name: '作成', exact: true}).click();
+    await expect(create).toHaveCount(0);
+    const after = await page.evaluate(() => storageEntries());
+    assert.equal(after.projects.length, before.projects.length + 1);
+    assert.equal(after['project-info'].length, before['project-info'].length + 1);
 });
