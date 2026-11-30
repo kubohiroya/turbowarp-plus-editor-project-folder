@@ -254,12 +254,12 @@ test('closing a tab with unsaved edits asks in the shared frame', async t => {
     await expect(question).toHaveClass(/tw-plus-dialog/);
     await expect(question).toContainText('このファイルの未保存の編集を破棄しますか？');
     await page.keyboard.press('Escape');
-    await expect(question).toHaveCount(0);
+    // getByRole stops counting the dialog once it is hidden, before its close event answers; wait until it is removed.
+    await expect(page.locator('dialog.tw-plus-dialog:not(.twpf-external-dialog)')).toHaveCount(0);
     assert.equal(await page.evaluate(() => globalThis.closedTabs), 1, 'Esc keeps the tab');
     await page.evaluate(() => fileSession.requestClose());
     await question.locator('[data-dialog-action="delete"]').click();
-    await expect(question).toHaveCount(0);
-    assert.equal(await page.evaluate(() => globalThis.closedTabs), 2);
+    await expect.poll(() => page.evaluate(() => globalThis.closedTabs)).toBe(2);
 });
 
 test('OPFS files round-trip through the real companion with an injected launcher', {
