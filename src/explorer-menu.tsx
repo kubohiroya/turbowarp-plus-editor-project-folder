@@ -1,9 +1,10 @@
 import * as React from 'react';
 import {createPortal} from 'react-dom';
+import {PlusDialogActions, PlusDialogFrame} from '@kubohiroya/turbowarp-plus-editor-windows';
 
 export const actionMessages = (locale = 'en') => locale.toLowerCase().startsWith('ja') ? {
     actions: 'ファイルとフォルダの操作', rename: '名前を変更…', renameTitle: '名前を変更', delete: '削除…', deleteTitle: '削除',
-    createFolder: '新規フォルダを作成', folderName: 'フォルダ名', newName: '新しい名前', cancel: 'キャンセル',
+    createFolder: '新規フォルダを作成', folderName: 'フォルダ名', newName: '新しい名前', cancel: 'キャンセル', close: '閉じる',
     remove: (name: string, folder: boolean) => folder ? `「${name}」とその中身を削除しますか？` : `「${name}」を削除しますか？`,
     stage: '次のコミットに含める', unstage: '次のコミットから外す',
     working: '処理中…', copyFailed: 'コピーできませんでした', filesOnly: 'ファイルをドロップしてください。',
@@ -14,7 +15,7 @@ export const actionMessages = (locale = 'en') => locale.toLowerCase().startsWith
     cleanupFailed: '失敗したコピーを削除できませんでした。', failed: '操作を完了できませんでした。'
 } : {
     actions: 'File and folder actions', rename: 'Rename…', renameTitle: 'Rename', delete: 'Delete…', deleteTitle: 'Delete',
-    createFolder: 'Create New Folder', folderName: 'Folder name', newName: 'New name', cancel: 'Cancel',
+    createFolder: 'Create New Folder', folderName: 'Folder name', newName: 'New name', cancel: 'Cancel', close: 'Close',
     remove: (name: string, folder: boolean) => folder ? `Delete “${name}” and its contents?` : `Delete “${name}”?`,
     stage: 'Stage in Git', unstage: 'Unstage in Git',
     working: 'Working…', copyFailed: 'Could not copy', filesOnly: 'Drop files here.',
@@ -35,12 +36,6 @@ border:1px solid GrayText;border-radius:5px;background:Canvas;color:CanvasText;b
 .twpf-explorer-actions button{display:block;width:100%;border:0;padding:.35em .65em;text-align:start;background:Canvas;color:CanvasText;
 font:inherit;cursor:pointer;border-radius:3px}
 .twpf-explorer-actions button:is(:hover,:focus-visible){background:Highlight;color:HighlightText}
-.twpf-explorer-dialog{max-width:min(28em,calc(100vw - 2em));color:CanvasText;background:Canvas;
-border:1px solid GrayText;border-radius:6px;padding:1em;overflow-wrap:anywhere}
-.twpf-explorer-dialog::backdrop{background:#0006}
-.twpf-explorer-dialog h2{font-size:1.1em;margin:0 0 .75em}
-.twpf-explorer-dialog input{display:block;width:100%;box-sizing:border-box;margin-top:.3em}
-.twpf-explorer-dialog-footer{display:flex;justify-content:flex-end;gap:.5em;margin-top:1em}
 .twpf-explorer-drop{min-height:100%;box-sizing:border-box}
 .twpf-explorer [data-drop-active],.twpf-explorer[data-drop-active]{outline:2px solid Highlight;outline-offset:-2px}
 .twpf-explorer-item[data-move-unavailable]{color:GrayText;opacity:.65;filter:grayscale(1)}
@@ -95,41 +90,35 @@ export function ExplorerMenu({anchor, label, actions, close}: {
     </div>, document.body);
 }
 
+/**
+ * Asks for a folder name, a new name, or the go-ahead to delete, in the shared Plus dialog frame. The frame is portaled
+ * to the body, where only the host's global stylesheet reaches, so its look comes from that stylesheet alone.
+ */
 export function ExplorerFileDialog({anchor, name, folder, action, message, close, submit}: {
     anchor: MenuAnchor; name: string; folder: boolean; action: FileAction; message: ActionMessages;
     close(): void; submit(name: string): void;
 }) {
-    const ref = React.useRef<HTMLDialogElement>(null);
     const input = React.useRef<HTMLInputElement>(null);
-    const cancel = React.useRef<HTMLButtonElement>(null);
     const title = action === 'createFolder' ? message.createFolder : action === 'rename' ? message.renameTitle : message.deleteTitle;
-    React.useLayoutEffect(() => {
-        const dialog = ref.current!;
-        dialog.showModal();
-        if (input.current) {input.current.focus(); input.current.select();}
-        else cancel.current?.focus();
-        return () => {
-            dialog.close();
-            if (anchor.row.isConnected) anchor.row.focus({preventScroll: true});
-        };
+    React.useLayoutEffect(() => () => {
+        if (anchor.row.isConnected) anchor.row.focus({preventScroll: true});
     }, []);
-    return createPortal(<dialog ref={ref} aria-label={title} className="twpf-explorer-dialog" onCancel={event => {
-        event.preventDefault();
-        close();
-    }}>
+    return createPortal(<PlusDialogFrame title={title} closeLabel={message.close} size="small"
+        className="twpf-explorer-dialog" onRequestClose={close}>
         <form onSubmit={event => {
             event.preventDefault();
             submit(input.current?.value ?? name);
         }}>
-            <h2>{title}</h2>
-            {action === 'delete' ? <p>{message.remove(name, folder)}</p> :
-                <label>{action === 'rename' ? message.newName : message.folderName}
-                    <input ref={input} defaultValue={action === 'rename' ? name : ''} required />
+            {action === 'delete' ? <p className="tw-plus-dialog__message">{message.remove(name, folder)}</p> :
+                <label style={{display: 'grid', gap: '.3em'}}>{action === 'rename' ? message.newName : message.folderName}
+                    <input ref={input} data-initial-focus="" defaultValue={action === 'rename' ? name : ''} required
+                        onFocus={event => event.currentTarget.select()} />
                 </label>}
-            <div className="twpf-explorer-dialog-footer">
-                <button ref={cancel} type="button" onClick={close}>{message.cancel}</button>
-                <button type="submit">{title}</button>
-            </div>
+            <PlusDialogActions>
+                <button type="button" data-dialog-action="cancel" data-initial-focus={action === 'delete' ? '' : undefined}
+                    onClick={close}>{message.cancel}</button>
+                <button type="submit" data-dialog-action={action === 'delete' ? 'delete' : 'confirm'}>{title}</button>
+            </PlusDialogActions>
         </form>
-    </dialog>, anchor.row.ownerDocument.body);
+    </PlusDialogFrame>, anchor.row.ownerDocument.body);
 }

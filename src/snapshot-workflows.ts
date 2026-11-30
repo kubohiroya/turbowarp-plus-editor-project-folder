@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-import {omittedFilesQuestion} from './host-messages.js';
+import {askInDialog} from './ask.js';
+import type {Ask} from './ask.js';
+import {omittedFilesPrompt} from './host-messages.js';
 import type {mountProjectFolder} from './index.js';
 
 export interface FolderSnapshotWorkflowOptions {
@@ -8,6 +10,8 @@ export interface FolderSnapshotWorkflowOptions {
     locale: string;
     unpackProject?(data: Uint8Array): {files: ReadonlyMap<string, Uint8Array>; warnings: readonly {path: string}[]};
     flushEdits(): Promise<void>;
+    /** Asks the user; without it, the question opens in the shared Plus dialog frame. */
+    confirm?: Ask;
 }
 export function createFolderSnapshotWorkflows(options: FolderSnapshotWorkflowOptions) {
     const {folder, view, locale} = options;
@@ -15,8 +19,10 @@ export function createFolderSnapshotWorkflows(options: FolderSnapshotWorkflowOpt
         async (serialize: () => Promise<Uint8Array>, current: () => boolean) => {
             const {files, warnings} = options.unpackProject!(await serialize());
             if (!current()) throw new DOMException('Cancelled', 'AbortError');
-            if (warnings.length && !view.confirm(omittedFilesQuestion(locale, warnings.map(warning => warning.path)))) {
-                throw new DOMException('Cancelled', 'AbortError');
+            if (warnings.length) {
+                const question = omittedFilesPrompt(locale, warnings.map(warning => warning.path));
+                if (!await (options.confirm ? options.confirm(question) : askInDialog(view.document, locale, question)) ||
+                    !current()) throw new DOMException('Cancelled', 'AbortError');
             }
             return files;
         } : undefined;

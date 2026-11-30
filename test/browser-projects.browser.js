@@ -190,10 +190,22 @@ for (const [name, launch, withoutPicker, browserStorage] of engines) {
         assert.deepEqual(names, ['assets/', 'embedded-extensions.json', 'extensions/', 'project.source.json', 'sb3-source.json']);
 
         // Deleting asks first and then empties the list.
-        page.once('dialog', dialog => dialog.accept());
+        // The question opens in the shared frame over the list: Cancel keeps the folder, Delete removes it.
         await row.getByRole('button', {name: '削除…'}).click();
+        const question = page.getByRole('dialog', {name: '作品フォルダを削除'});
+        await expect(question).toHaveClass(/tw-plus-dialog/);
+        await expect(question.getByRole('button', {name: 'キャンセル'})).toBeFocused();
+        await question.getByRole('button', {name: 'キャンセル'}).click();
+        await expect(question).toHaveCount(0);
+        assert.equal((await page.evaluate(() => subject.projects.list())).length, 1);
+        await row.getByRole('button', {name: '削除…'}).click();
+        await expect(question.locator('[data-dialog-action="delete"]')).toHaveText('削除');
+        await question.locator('[data-dialog-action="delete"]').click();
         await expect(openDialog.locator('[data-browser-projects-list]')).toHaveText('このブラウザーには、まだ作品フォルダがありません。');
         assert.deepEqual(await page.evaluate(() => subject.projects.list()), []);
+        // The frame's × is the only close control; it shows no text.
+        await expect(openDialog).toHaveClass(/tw-plus-dialog/);
+        await expect(openDialog.locator('.tw-plus-dialog__close')).toHaveText('');
         await openDialog.getByRole('button', {name: '閉じる'}).click();
         await expect(openDialog).toHaveCount(0);
 

@@ -28,7 +28,7 @@ Safari と Firefox にはフォルダ選択（`showDirectoryPicker`）があり�
   - `off`：使いません。
 - 作品フォルダをまだ開いていないパネルには、利用できる保存方式の説明と作成ボタンを出します。`always` でフォルダ選択と OPFS の両方が使える場合は2方式、Safari・Firefox ではブラウザー内保存の説明を出します。説明には、ボタンを押した後の操作、外部アプリからの見え方、ブラウザー内の作品を残すための書き出し方法を含めます。
 - `renderProjectFolderExplorer` の `createFolder(location)` には、選んだ保存先（`device` または `browser`）が渡ります。ホストはこれを `createFromSnapshot({location, ...})` に渡します。`location` を省略した場合は従来どおりフォルダ選択を優先し、利用できない保存先を明示した場合は別の保存先に切り替えずエラーにします。
-- 一覧のダイアログでは、作品フォルダを開く、ZIP で書き出す、削除することができます。保存領域の使用量と、ブラウザーが消さずに残すか（`persisted`）も表示します。閉じるボタンは X のアイコンで、名前は表示の言語に合わせます。
+- 一覧のダイアログでは、作品フォルダを開く、ZIP で書き出す、削除することができます。保存領域の使用量と、ブラウザーが消さずに残すか（`persisted`）も表示します。閉じる操作は枠の × だけで、名前は表示の言語に合わせます。
 - 作品フォルダは `turbowarp-plus/projects/<id>/` に置き、表示名と時刻は `turbowarp-plus/project-info/<id>.json` に置きます。作品フォルダの外に置くので、Git の管理対象には入りません。フォルダを開くときは、保存したフォルダのルートの作品を読みます。`create(title, {projectPath})` と `directory(id)` は互換のために `projectPath` を受け付けて解決しますが、Editor はその下のフォルダを開きません。
 - 同じ作品フォルダへの保存は、`navigator.locks` で作品ごとに排他します。WebKit は `createWritable({mode: 'exclusive'})` を重ねても拒否しないので、タブ間の排他はロックで行います。保存すると一覧の更新時刻が変わります。
 - `openBrowserProjects(window)` は一覧・作成・削除・保存領域の状態を扱う口です。`chooseBrowserProject` は一覧のダイアログを、`exportBrowserProject` と `zipDirectory` は ZIP の書き出しを、ホストが直接使うためのものです。ZIP は圧縮せず、名前を UTF-8 で書きます。
@@ -36,6 +36,16 @@ Safari と Firefox にはフォルダ選択（`showDirectoryPicker`）があり�
 ブラウザーの中の作品フォルダは、サイトのデータを消したときや、しばらくサイトを使わなかったときに、ブラウザーが消すことがあります（Safari では 7 日間）。最初の作品フォルダを作るときに `navigator.storage.persist()` を求めますが、保証にはなりません。ZIP で書き出すか、Git で GitHub に送って残すようにダイアログで案内します。
 
 保存先選択の導入は、このパッケージを先に公開し、Editor の依存をその版へ固定してからホストの結線を反映します。切り戻すときは Editor の結線と依存の固定を一緒に戻します。OPFS に作成済みの作品は削除せず、ブラウザー内の一覧から開く・ZIP で書き出す経路を維持します。
+
+## ダイアログ
+
+このパッケージのダイアログと確認は、すべて `@kubohiroya/turbowarp-plus-editor-windows` の共通の枠（`createPlusDialog`・`PlusDialogFrame`・`confirmDialog`、0.3.0 を同梱）で開きます。ホストは `@kubohiroya/turbowarp-plus-editor-windows/styles.css` を全体のスタイルシートとして読み込みます。このパッケージは枠の見た目を上書きしません。
+
+- 閉じる操作は見出し帯の右端の × だけです。× は文字を出さず、名前は「閉じる」（Close）です。Esc は × と同じ動きで、背景をクリックしても閉じません。
+- 下部の操作列は右寄せで、キャンセルを左、主操作を右に置きます（`data-dialog-action` は `cancel`・`confirm`・`delete`）。
+- `window.confirm`・`alert`・`prompt` は使いません。未保存の編集がある作品の置き換え、編集を破棄しての再読み込み、空でないフォルダへの上書き、ブラウザー内の作品フォルダの削除、参照されていないファイルを外しての保存、テキストファイルの未保存の編集の破棄、VSCode で保存した内容での置き換えは、`confirmDialog` で尋ねます。ホストが自分の方法で尋ねるときは、`mountProjectFolder` に `host.confirm(question)` を（`createFolderSnapshotWorkflows` には `confirm` を）渡します。`question` は `title`・`message`・`confirmLabel`・`destructive` と、外すファイルの一覧の `details` を持ち、進めるときに `true` を返します。`openDirectory` と `openBrowserProject` の `confirmReplace` は Promise を返してもかまいません。
+- `askInDialog(document, locale, question)` は、`host-messages` の確認をホストが自分で尋ねるときに、同じ枠で尋ねる口です。`omittedFilesPrompt(locale, paths)` は、外すファイルを `details` にしたその確認を返します。
+- VSCode で編集している間は、そのタブに × も暗幕もない枠を出します。止めるのはそのタブだけで、Editor のほかの部分は使えます。取り込むかどうかを選ばずに抜けないよう、Esc は効きません。**取り込まずに終了** か **終了して取り込む** を選びます。
 
 ## フォルダの作成・写し・改名
 

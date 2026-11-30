@@ -30,12 +30,22 @@ Safari and Firefox have no folder picker (`showDirectoryPicker`). In these brows
   - `off`: never.
 - Before a folder is open, the explorer explains each available destination and offers its creation button. With `always`, browsers supporting both the picker and OPFS show both choices; Safari and Firefox explain browser storage. The text describes the next step, access from other apps, and how to keep an exported copy.
 - The explorer calls its host's `createFolder(location)` with `device` or `browser`. Forward this to `createFromSnapshot({location, ...})`. Omitting `location` preserves the existing picker-first behavior. An explicitly unavailable destination fails instead of silently switching storage.
-- The dialog opens, exports as a ZIP, and deletes the folders. It shows how much storage is used and whether the browser keeps it (`persisted`). Its close button is an X icon named in the display language.
+- The dialog opens, exports as a ZIP, and deletes the folders. It shows how much storage is used and whether the browser keeps it (`persisted`). Its only close control is the frame's ×, named in the display language.
 - A folder lives at `turbowarp-plus/projects/<id>/`, and its name and times at `turbowarp-plus/project-info/<id>.json`, outside the folder, so Git never tracks them. Opening a folder reads the project at the root of that stored folder. `create(title, {projectPath})` and `directory(id)` still accept and resolve `projectPath` for compatibility, but the Editor does not open the folder below it.
 - Saves to the same folder are serialized per folder with `navigator.locks`. WebKit does not refuse a second `createWritable({mode: 'exclusive'})`, so the lock is what keeps tabs apart. A save updates the folder's time in the list.
 - `openBrowserProjects(window)` lists, creates and deletes the folders and reports the storage. `chooseBrowserProject` shows the dialog, and `exportBrowserProject` and `zipDirectory` write the ZIP, for hosts that use them directly. The ZIP is stored without compression and names entries in UTF-8.
 
 The browser may delete these folders when site data is cleared or the site is not used for a while (seven days in Safari). Creating the first folder asks for `navigator.storage.persist()`, which is not a guarantee. The dialog tells the user to export a ZIP or push to GitHub with Git to keep a copy.
+
+## Dialogs
+
+Every dialog and question of this package opens in the shared frame of `@kubohiroya/turbowarp-plus-editor-windows` (`createPlusDialog`, `PlusDialogFrame` and `confirmDialog`, version 0.3.0, bundled). The host loads `@kubohiroya/turbowarp-plus-editor-windows/styles.css` as a global stylesheet; the package adds no frame styles of its own.
+
+- The × in the header bar is the only close control. It shows no text and is named “Close” (「閉じる」). Esc does what the × does, and a click on the backdrop does nothing.
+- The action row is at the foot, aligned to the end: Cancel first, the main action last (`data-dialog-action` `cancel`, `confirm` or `delete`).
+- The package never calls `window.confirm`, `alert` or `prompt`. Its questions (replacing a project with unsaved edits, discarding edits to reload, overwriting a folder that is not empty, deleting a folder kept in the browser, leaving out unreferenced files, discarding edits to a text file, replacing a text file with the VSCode copy) open in `confirmDialog`. A host that asks in its own way passes `host.confirm(question)` to `mountProjectFolder` (and `confirm` to `createFolderSnapshotWorkflows`); `question` has `title`, `message`, `confirmLabel`, `destructive` and, for the paths left out, `details`, and it resolves `true` to go ahead. `confirmReplace` of `openDirectory` and `openBrowserProject` may return a promise.
+- `askInDialog(document, locale, question)` asks a question in the frame, for a host that asks the questions of `host-messages` itself; `omittedFilesPrompt(locale, paths)` gives that question with the paths as `details`.
+- While a text file is open in VSCode, its tab shows the frame without a × and without a backdrop. It locks only that tab, so the rest of the Editor stays usable, and it ignores Esc, since leaving has to say whether to import the edits: **Finish without importing** or **Finish and import edits**.
 
 ## Creating, copying and renaming folders
 

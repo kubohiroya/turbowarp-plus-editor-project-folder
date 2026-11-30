@@ -180,9 +180,17 @@ test('renames files and folders without losing contents, and deletes only after 
         await page.getByRole('menuitem', {name: '削除…', exact: true}).click();
         const dialog = page.getByRole('dialog', {name: '削除', exact: true});
         await expect(dialog.getByText('「renamed.txt」を削除しますか？', {exact: true})).toBeVisible();
+        await expect(dialog).toHaveClass(/tw-plus-dialog/);
+        await expect(dialog.getByRole('button', {name: '閉じる', exact: true})).toHaveText('');
+        await expect(dialog.locator('[data-dialog-action]')).toHaveText(['キャンセル', '削除']);
         assert.deepEqual(await inspect('archive/renamed.txt'), file);
         return dialog;
     };
+    const escaped = await askToDelete();
+    await page.keyboard.press('Escape');
+    await expect(escaped).toBeHidden();
+    assert.deepEqual(await inspect('archive/renamed.txt'), file);
+
     const canceled = await askToDelete();
     await canceled.getByRole('button', {name: 'キャンセル', exact: true}).click();
     await expect(canceled).toBeHidden();

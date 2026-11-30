@@ -131,13 +131,14 @@ test('declining the Japanese overwrite prompt leaves the folder and the current 
     const vm = {runtime: {storage: {}, getTargetForStage: () => stage, on() {}, off() {}}, on() {}, off() {}};
     const stage = {};
     const document = {
-        defaultView: {showDirectoryPicker: async () => directory, clearTimeout() {}, confirm(message) {
-            assert.equal(message, '指定されたフォルダは空ではありません。フォルダに保存されている内容が上書きされる場合があります。よろしいですか？');
-            return false;
-        }},
+        defaultView: {showDirectoryPicker: async () => directory, clearTimeout() {}},
         body: {append() {}}, createElement: () => ({dataset: {}, style: {}, setAttribute() {}, remove() {}})
     };
-    const folder = mountProjectFolder({vm, document, locale: 'ja', host: {}});
+    const folder = mountProjectFolder({vm, document, locale: 'ja', host: {confirm(question) {
+        assert.deepEqual(question, {title: 'フォルダが空ではありません', confirmLabel: '上書きする', destructive: true,
+            message: '指定されたフォルダは空ではありません。フォルダに保存されている内容が上書きされる場合があります。よろしいですか？'});
+        return false;
+    }}});
     t.after(() => folder.dispose());
     assert.equal(projectFolderOverwriteWarning('ja'), '指定されたフォルダに保存されている内容は上書きされます');
     assert.equal(await folder.createFromSnapshot({prepareFiles: async () => assert.fail('Cancelled before preparing the snapshot')}), 'cancelled');

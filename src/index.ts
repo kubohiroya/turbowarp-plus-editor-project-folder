@@ -6,6 +6,7 @@ import type {ProjectFolderLocation} from './folder-registry.js';
 import {openBrowserProjects} from './browser-projects.js';
 import type {BrowserProjects} from './browser-projects.js';
 import {chooseBrowserProject} from './browser-project-dialog.js';
+import {asker} from './ask.js';
 import {folderNotEmptyMessage, notProjectFolderMessage, showFolderNotEmptyDialog, showNotProjectFolderDialog} from './not-project-dialog.js';
 import type {Chosen, ExternalChangeCheck, FolderHost, FolderVM, OpenResult, PickerWindow} from './session.js';
 
@@ -22,7 +23,9 @@ export type {BrowserProject, BrowserProjects, BrowserStorageState} from './brows
 export {chooseBrowserProject, exportBrowserProject, zipFileName} from './browser-project-dialog.js';
 export type {BrowserProjectChoice, BrowserProjectRepositoryInfo, DescribeBrowserRepository} from './browser-project-dialog.js';
 export {folderNotEmptyMessage, notProjectFolderMessage, showFolderNotEmptyDialog, showNotProjectFolderDialog} from './not-project-dialog.js';
-export {omittedFilesQuestion, openRepositoryProjectQuestion, openSavedFolderQuestion} from './host-messages.js';
+export {omittedFilesPrompt, omittedFilesQuestion, openRepositoryProjectQuestion, openSavedFolderQuestion} from './host-messages.js';
+export {askInDialog} from './ask.js';
+export type {Ask, Question} from './ask.js';
 export {zipDirectory} from './zip.js';
 
 const messages = {
@@ -30,6 +33,7 @@ const messages = {
         open: 'Open Folder…', save: 'Save to Project Folder', openBrowser: 'Open Folder Saved in This Browser…',
         deviceUnavailable: 'This browser cannot open folders on your device. Use Chrome or Edge, or open a folder saved in this browser.',
         replace: 'Replace the open project and discard its unsaved changes?',
+        replaceTitle: 'Unsaved Changes', replaceConfirm: 'Discard and Open',
         opened: 'Project folder opened.', saved: 'Project folder saved.', unchanged: 'No changes to save.',
         projectUnchanged: 'Project data is unchanged.',
         workspacePending: 'Workspace settings could not be saved yet. The Editor will retry. Save again if you make more edits.',
@@ -42,6 +46,7 @@ const messages = {
         checkForChanges: 'Check for External Changes', noExternalChanges: 'No external changes found.',
         reloadAll: 'Reload Whole Project', discard: 'Discard Edits and Reload…',
         discardConfirm: 'Discard your unsaved edits and load the project from the folder?',
+        discardTitle: 'Discard Edits and Reload', discardConfirmLabel: 'Discard and Reload',
         compare: 'Compare and Choose…', compareTitle: 'External changes and your unsaved edits',
         compareDescription: 'The project folder changed while the Editor has unsaved edits. Loading from the folder discards your edits.',
         compareUnsaved: 'Some of your edits are outside what the project folder can save, so they are not shown here.',
@@ -59,6 +64,7 @@ const messages = {
         open: 'フォルダを開く…', save: 'プロジェクトフォルダに保存', openBrowser: 'ブラウザーに保存したフォルダを開く…',
         deviceUnavailable: 'このブラウザーでは端末のフォルダを開けません。Chrome か Edge を使うか、ブラウザーに保存したフォルダを開いてください。',
         replace: '未保存の変更を破棄して、別の作品を開きますか？',
+        replaceTitle: '未保存の変更', replaceConfirm: '破棄して開く',
         opened: 'プロジェクトフォルダを開きました。', saved: 'プロジェクトフォルダに保存しました。', unchanged: '保存する変更はありません。',
         projectUnchanged: '作品本体に変更はありません。',
         workspacePending: 'ワークスペース設定は保存待ちです。再試行します。編集を続けた場合は、もう一度保存してください。',
@@ -71,6 +77,7 @@ const messages = {
         checkForChanges: '外部変更を確認', noExternalChanges: '外部変更はありません。',
         reloadAll: '作品全体を再読み込み', discard: '編集を破棄して再読み込み…',
         discardConfirm: '未保存の編集を破棄して、フォルダの作品を読み込みますか？',
+        discardTitle: '編集を破棄して再読み込み', discardConfirmLabel: '破棄して読み込む',
         compare: '比較して選ぶ…', compareTitle: '外部の変更と未保存の編集',
         compareDescription: 'Editor に未保存の編集がある間に、プロジェクトフォルダが変更されました。フォルダから読み込むと、未保存の編集は失われます。',
         compareUnsaved: '未保存の編集の一部はプロジェクトフォルダに保存できない種類のため、ここには表示していません。',
@@ -210,9 +217,17 @@ export function mountProjectFolder({vm, document, host, locale = 'en', autoReloa
             if (!kept) await browserProjects.remove(project.id).catch(() => {});
         }
     };
-    const overwriteMessage = () => locale.startsWith('ja') ?
-        '指定されたフォルダは空ではありません。フォルダに保存されている内容が上書きされる場合があります。よろしいですか？' :
-        'The selected folder is not empty. Contents in the folder may be overwritten. Continue?';
+    const ask = asker(document, host.confirm);
+    const confirmOverwrite = () => ask(locale, locale.startsWith('ja') ? {title: 'フォルダが空ではありません',
+        message: '指定されたフォルダは空ではありません。フォルダに保存されている内容が上書きされる場合があります。よろしいですか？',
+        confirmLabel: '上書きする', destructive: true} : {title: 'Folder Is Not Empty',
+        message: 'The selected folder is not empty. Contents in the folder may be overwritten. Continue?',
+        confirmLabel: 'Overwrite', destructive: true});
+    const confirmReplace = (language: string) => {
+        const message = messageFor(language);
+        return () => ask(language, {title: message.replaceTitle, message: message.replace,
+            confirmLabel: message.replaceConfirm, destructive: true});
+    };
     const session = createFolderSession(vm, host);
     const status = document.createElement('output');
     status.dataset.projectFolderStatus = '';
@@ -374,7 +389,8 @@ export function mountProjectFolder({vm, document, host, locale = 'en', autoReloa
             if (state === 'ready') apply(() => session.reload());
             else if (state === 'full') apply(() => session.reloadAll(() => true));
             else if (state === 'dirty' && compareChanges) void compare(compareChanges);
-            else if (state === 'dirty') apply(() => session.reloadAll(() => view.confirm(message.discardConfirm)));
+            else if (state === 'dirty') apply(() => session.reloadAll(() => ask(locale, {title: message.discardTitle,
+                message: message.discardConfirm, confirmLabel: message.discardConfirmLabel, destructive: true})));
         });
         const unsubscribe = host.blockReload.subscribe(renderReload);
         const interval = view.setInterval(refresh, 2000);
@@ -399,14 +415,12 @@ export function mountProjectFolder({vm, document, host, locale = 'en', autoReloa
         session,
         checkForChanges,
         open(locale) {
-            const message = messageFor(locale);
-            session.open(options => pickDirectory(options), () => view.confirm(message.replace))
+            session.open(options => pickDirectory(options), confirmReplace(locale))
                 .then(result => opened(locale, result), error => fail(locale, error)).finally(renderReload);
             renderReload();
         },
         openBrowser: browserProjects ? locale => {
-            const message = messageFor(locale);
-            session.open(chooseBrowserFolder, () => view.confirm(message.replace))
+            session.open(chooseBrowserFolder, confirmReplace(locale))
                 .then(result => opened(locale, result), error => fail(locale, error)).finally(renderReload);
             renderReload();
         } : undefined,
@@ -429,7 +443,7 @@ export function mountProjectFolder({vm, document, host, locale = 'en', autoReloa
         }
     };
     menus.set(vm, menu);
-    const openDirectory = (directory: FileSystemDirectoryHandle, confirmReplace: () => boolean,
+    const openDirectory = (directory: FileSystemDirectoryHandle, confirmReplace: () => boolean | Promise<boolean>,
         root: FileSystemDirectoryHandle | undefined, options: OpenDirectoryOptions): Promise<OpenResult> =>
         session.openDirectory(directory, confirmReplace, root).then(result => {
             if (result === 'not-project' && options.notProjectDialog !== false) void notProject(options.locale ?? locale);
@@ -452,11 +466,11 @@ export function mountProjectFolder({vm, document, host, locale = 'en', autoReloa
          * false, and resolves with `not-project`. `root` is the folder the user chose, for a host that located the
          * project in it; it defaults to `directory`.
          */
-        openDirectory: (directory: FileSystemDirectoryHandle, confirmReplace: () => boolean,
+        openDirectory: (directory: FileSystemDirectoryHandle, confirmReplace: () => boolean | Promise<boolean>,
             root?: FileSystemDirectoryHandle | null, options: OpenDirectoryOptions = {}): Promise<OpenResult> =>
             classify(root ?? directory).then(() => openDirectory(directory, confirmReplace, root ?? undefined, options)),
         /** Opens an existing browser project by ID, reacquiring its file-system handles in this tab. */
-        async openBrowserProject(id: string, confirmReplace: () => boolean,
+        async openBrowserProject(id: string, confirmReplace: () => boolean | Promise<boolean>,
             options: OpenDirectoryOptions = {}): Promise<OpenResult> {
             const project = await browserProjects?.lookup(id);
             if (!project) return 'not-project';
@@ -500,7 +514,7 @@ export function mountProjectFolder({vm, document, host, locale = 'en', autoReloa
                     if (!current()) return null;
                     await classify(selected);
                     const overwrite = !await isProjectFolderEmpty(selected);
-                    if (!current() || (overwrite && !view.confirm(overwriteMessage()))) return null;
+                    if (!current() || (overwrite && !await confirmOverwrite())) return null;
                     await collectEdits?.();
                     return current() ? {directory: selected, overwrite} : null;
                 } catch (error) {
@@ -537,7 +551,7 @@ export function mountProjectFolder({vm, document, host, locale = 'en', autoReloa
             const write = async (target: FileSystemDirectoryHandle, isNew: boolean) => {
                 try {
                     const overwrite = !isNew && !await isProjectFolderEmpty(target);
-                    if (!current() || (overwrite && !view.confirm(overwriteMessage()))) return null;
+                    if (!current() || (overwrite && !await confirmOverwrite())) return null;
                     await collectEdits?.();
                     if (!current()) return null;
                     const files = await prepareFiles();

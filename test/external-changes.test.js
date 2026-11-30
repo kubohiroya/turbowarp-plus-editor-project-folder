@@ -97,8 +97,7 @@ function setup({initial = projectAt({x: 0, y: 0}), autoReload, compareChanges} =
             setInterval: () => 0,
             clearInterval() {},
             addEventListener(type, listener) {viewListeners.set(type, listener);},
-            removeEventListener() {},
-            confirm(message) {state.confirms.push(message); return state.confirmAnswer;}
+            removeEventListener() {}
         },
         createElement(tag) {
             const created_ = element(tag);
@@ -112,6 +111,7 @@ function setup({initial = projectAt({x: 0, y: 0}), autoReload, compareChanges} =
     const host = {
         isProjectDirty: () => state.dirty,
         beforeLoad() {}, onOpened() {}, onSaved() {},
+        confirm(question) {state.confirms.push(question.message); return state.confirmAnswer;},
         blockReload: {
             isRunning: () => state.running,
             subscribe(listener) {listeners.add(listener); return () => listeners.delete(listener);},

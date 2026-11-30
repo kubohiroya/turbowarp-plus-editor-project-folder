@@ -1,5 +1,5 @@
 /**
- * The questions a host asks with its own `confirm()` while it opens or creates project folders.
+ * The questions asked while a host opens or creates project folders, for a host that asks them in its own dialog.
  * The host decides how to ask; the wording belongs to the project folder feature.
  */
 
@@ -13,10 +13,21 @@ const LISTED_PATHS = 6;
  * @param paths The files left out, in the order the unpacker reported them.
  */
 export function omittedFilesQuestion(locale: string | undefined, paths: readonly string[]) {
-    const list = paths.slice(0, LISTED_PATHS).join('\n') + (paths.length > LISTED_PATHS ? '\n…' : '');
-    return (ja(locale) ?
-        '作品から参照されていないファイルは新しいフォルダに入りません。保存しますか？' :
-        'Unreferenced files will be omitted from the new project folder. Save the folder?') + '\n\n' + list;
+    const {message, details} = omittedFilesPrompt(locale, paths);
+    return message + '\n\n' + details.join('\n');
+}
+
+/** The same question as {@link omittedFilesQuestion}, for the shared dialog: the sentence, and the paths to list. */
+export function omittedFilesPrompt(locale: string | undefined, paths: readonly string[]) {
+    const details = paths.slice(0, LISTED_PATHS);
+    if (paths.length > LISTED_PATHS) details.push('…');
+    return ja(locale) ? {
+        title: '作品フォルダに保存', confirmLabel: '保存',
+        message: '作品から参照されていないファイルは新しいフォルダに入りません。保存しますか？', details
+    } : {
+        title: 'Save Project Folder', confirmLabel: 'Save',
+        message: 'Unreferenced files will be omitted from the new project folder. Save the folder?', details
+    };
 }
 
 /** Asks whether to replace a project with unsaved changes by the project folder just saved. */

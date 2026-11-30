@@ -129,6 +129,11 @@ export interface FolderHost {
     onOpened(title: string): void;
     onSaved(): void;
     saveWithLock?<T>(save: () => Promise<T>): Promise<T>;
+    /**
+     * Asks the user a yes-or-no question. Without it, the question opens in the shared Plus dialog frame
+     * (`confirmDialog` of turbowarp-plus-editor-windows).
+     */
+    confirm?: import('./ask.js').Ask;
     blockReload?: {
         isRunning(): boolean;
         subscribe(listener: () => void): () => void;
@@ -357,7 +362,7 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
         await isProjectFolder(directory) ? readFolder(directory, vm.runtime.storage) : 'not-project' as const;
     const openFrom = async (
         getDirectory: () => Promise<Chosen | null>,
-        confirmReplace: () => boolean,
+        confirmReplace: () => boolean | Promise<boolean>,
         prepare: (directory: FileSystemDirectoryHandle) => Promise<FolderSource | 'not-project' | null> = readProject,
         stillCurrent = () => true
     ): Promise<OpenResult> => {
@@ -372,7 +377,11 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
             // The open project stays as it is, and the user is not asked about unsaved edits.
             if (source === 'not-project') return disposed ? 'cancelled' : 'not-project';
             if (!source || disposed || !stillCurrent() || vm.runtime.getTargetForStage() !== priorStage) return 'cancelled';
-            if (host.isProjectDirty() && !confirmReplace()) return 'cancelled';
+            if (host.isProjectDirty()) {
+                if (!await confirmReplace()) return 'cancelled';
+                // The question may stay open while the folder, the project or the session changes.
+                if (disposed || !stillCurrent() || vm.runtime.getTargetForStage() !== priorStage) return 'cancelled';
+            }
             host.beforeLoad();
             setCurrent(null);
             const reader = readerFor(storage);
@@ -748,7 +757,7 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
          * Reads the open folder again and replaces the project, for changes a partial reload cannot apply. Unsaved
          * edits are discarded only when `confirmReplace` agrees. The VM is left untouched while a project runs.
          */
-        reloadAll(confirmReplace: () => boolean): Promise<OpenResult> {
+        reloadAll(confirmReplace: () => boolean | Promise<boolean>): Promise<OpenResult> {
             const session = current;
             if (!session || !session.pending || session.pending === 'waiting' || session.pending === 'asset-waiting' ||
                 host.blockReload?.isRunning()) {
@@ -766,7 +775,7 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
          * `pick` gives the folder to open and, when a host located the project in another folder the user chose, that
          * folder as `root`. Resolves with `not-project` when the folder is not a project folder.
          */
-        open(pick: (options: {id: string; mode: 'readwrite'}) => Promise<Chosen>, confirmReplace: () => boolean): Promise<OpenResult> {
+        open(pick: (options: {id: string; mode: 'readwrite'}) => Promise<Chosen>, confirmReplace: () => boolean | Promise<boolean>): Promise<OpenResult> {
             return openFrom(async () => {
                 try {
                     return await pick({id: 'turbowarp-plus-project-folder', mode: 'readwrite'});
@@ -781,7 +790,7 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
          * folder is not a project folder. `root` is the folder the user chose, for a host that located the project in
          * it; it defaults to `directory`.
          */
-        openDirectory(directory: FileSystemDirectoryHandle, confirmReplace: () => boolean,
+        openDirectory(directory: FileSystemDirectoryHandle, confirmReplace: () => boolean | Promise<boolean>,
             root?: FileSystemDirectoryHandle): Promise<OpenResult> {
             return openFrom(() => Promise.resolve({directory, root}), confirmReplace);
         },

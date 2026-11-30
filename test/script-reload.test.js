@@ -124,13 +124,13 @@ function setup(initial, {deserialize = deserializeBlocks} = {}) {
         defaultView: {
             showDirectoryPicker() {}, setTimeout(callback) {timers.push(callback); return timers.length;}, clearTimeout() {},
             setInterval: () => 0, clearInterval() {}, addEventListener(type, listener) {listeners.set(type, listener);},
-            removeEventListener() {}, confirm: () => true
+            removeEventListener() {}
         },
         createElement(tag) {const made = element(tag); created.push(made); return made;},
         addEventListener() {}, removeEventListener() {}, body: {append() {}}
     };
     const host = {
-        isProjectDirty: () => false, beforeLoad() {}, onOpened() {}, onSaved() {},
+        isProjectDirty: () => false, beforeLoad() {}, onOpened() {}, onSaved() {}, confirm: () => true,
         blockReload: {isRunning: () => false, subscribe: () => () => {}, onApplied(list) {state.applied.push(list);},
             ...(deserialize ? {deserializeBlocks: deserialize} : {})}
     };

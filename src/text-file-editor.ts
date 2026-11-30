@@ -16,6 +16,9 @@ import {tags} from '@lezer/highlight';
 import type {FileBaseline} from './file-preview.js';
 import {textMinimap} from './text-minimap.js';
 import {connectExternalFileEditor} from './external-file-editor.js';
+import {createPlusDialog, dialogAction} from '@kubohiroya/turbowarp-plus-editor-windows';
+import {askInDialog} from './ask.js';
+import type {Ask} from './ask.js';
 
 const decoder = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
 const encoder = new TextEncoder();
@@ -62,14 +65,7 @@ const styles = `
 .twpf-external-overlay{position:absolute;z-index:10;inset:0;display:flex;align-items:center;justify-content:center;
 background:rgba(128,128,128,.16);padding:1rem;box-sizing:border-box}
 .twpf-external-overlay[hidden]{display:none}
-.twpf-external-card{max-width:28rem;padding:1rem;border-radius:.5rem;background:var(--ui-primary,#fff);
-color:var(--text-primary,inherit);box-shadow:0 3px 15px rgba(0,0,0,.2);font:inherit}
-.twpf-external-card h3{margin:0 0 .7rem;font-size:1rem}
-.twpf-external-card p{margin:0 0 1rem;font-size:.9rem}
-.twpf-external-card div{display:flex;flex-wrap:wrap;gap:.5rem}
-.twpf-external-card button{font:inherit;color:inherit;border:1px solid var(--ui-black-transparent,#888);
-border-radius:.3rem;background:var(--ui-secondary,#eee);padding:.4rem .6rem;cursor:pointer}
-.twpf-external-card button:disabled{opacity:.55;cursor:default}
+.twpf-external-overlay>.tw-plus-dialog{position:static;margin:0}
 .twpf-file-toolbar{position:absolute;z-index:5;top:.5rem;right:1.25rem;display:flex;flex-wrap:wrap;
 justify-content:flex-end;gap:.4rem;max-width:calc(100% - 2rem)}
 .twpf-text-file .twpf-file-toolbar>button{background:var(--ui-primary,#fff)}
@@ -133,12 +129,13 @@ const messages = {
         externalReading: 'Reading external edits…', externalImported: 'External edits imported. Save the file to keep them.',
         externalFailed: 'External editing failed. Your edits are still here. Check the local companion and try again.',
         externalReplace: 'This tab has also changed. Replace its current content with the file saved in VSCode?',
+        externalReplaceTitle: 'Import VSCode Edits', externalReplaceConfirm: 'Replace',
         externalChanged: 'This tab changed while reading. Import the external edits again to compare.',
         changes: 'Changes only', whole: 'Full file', refresh: 'Reload latest commit',
         save: 'Save file', unsaved: 'Unsaved changes', saving: 'Saving…', saved: 'Saved.',
         conflict: 'The file changed outside this tab. Your edits are still here. Reopen the file to load the current version.',
         saveFailed: 'The file could not be saved.', tooLarge: 'The text file exceeds the 4 MiB limit.',
-        close: 'Discard the unsaved edits to this file?', loading: 'Reading the latest commit…',
+        close: 'Discard the unsaved edits to this file?', closeTitle: 'Unsaved Edits', closeConfirm: 'Discard', loading: 'Reading the latest commit…',
         noGit: 'No accessible Git repository for this file. Select its repository in Local Git to compare.',
         readFailed: 'The committed version could not be read.', unsupported: 'The committed version is not a UTF-8 text file.',
         missing: 'This file is not in the latest commit.', unborn: 'This branch has no commits yet.',
@@ -154,12 +151,13 @@ const messages = {
         externalReading: '外部の編集内容を読み込んでいます…', externalImported: '外部編集を取り込みました。ファイルを保存してください。',
         externalFailed: '外部編集を利用できませんでした。編集内容は保持しています。ローカル連携を確認して再試行してください。',
         externalReplace: 'この画面にも変更があります。VSCodeで保存した内容で、この画面の内容を置き換えますか？',
+        externalReplaceTitle: 'VSCodeの編集を取り込む', externalReplaceConfirm: '置き換える',
         externalChanged: '読み込み中にこの画面の内容が変わりました。もう一度取り込みを行ってください。',
         changes: '変更箇所のみ', whole: '全体', refresh: '最新コミットを読み直す',
         save: 'ファイルを保存', unsaved: '未保存の変更があります', saving: '保存中…', saved: '保存しました',
         conflict: 'ファイルがこのタブの外で変更されました。編集内容はタブに残っています。現在の内容を読むにはファイルを開き直してください。',
         saveFailed: 'ファイルを保存できませんでした。', tooLarge: 'テキストファイルの上限（4 MiB）を超えています。',
-        close: 'このファイルの未保存の編集を破棄しますか？', loading: '最新コミットを読み込んでいます…',
+        close: 'このファイルの未保存の編集を破棄しますか？', closeTitle: '未保存の編集', closeConfirm: '破棄する', loading: '最新コミットを読み込んでいます…',
         noGit: 'このファイルの Git リポジトリを参照できません。比較するにはローカル Git でリポジトリを選んでください。',
         readFailed: 'コミット済みの内容を読み込めませんでした。', unsupported: 'コミット済みの内容は UTF-8 テキストとして表示できません。',
         missing: '最新コミットにこのファイルはありません。', unborn: 'このブランチにはまだコミットがありません。',
@@ -179,13 +177,16 @@ type TextFileOptions = {
     close(): void;
     hostSaveShortcut?: boolean;
     onDirtyChange?(): void;
+    /** Asks the user; without it, questions open in the shared Plus dialog frame. */
+    confirm?: Ask;
 };
 
 export function mountTextFile(parent: HTMLElement, options: TextFileOptions) {
     const {ownerDocument: document} = parent;
     const browser = document.defaultView;
     const message = options.locale.toLowerCase().startsWith('ja') ? messages.ja : messages.en;
-    const element = <Tag extends 'div' | 'span' | 'p' | 'h3'>(tag: Tag, className: string) => {
+    const ask = options.confirm ?? (question => askInDialog(document, options.locale, question));
+    const element = <Tag extends 'div' | 'span' | 'p'>(tag: Tag, className: string) => {
         const node = document.createElement(tag);
         node.className = className;
         return node;
@@ -268,6 +269,7 @@ export function mountTextFile(parent: HTMLElement, options: TextFileOptions) {
     let externalEditor: Awaited<ReturnType<typeof connectExternalFileEditor>> = null;
     let externalOriginal: string | undefined;
     let disposed = false;
+    let closing = false;
     let comparison: boolean | undefined;
     let changesOnly = true;
     let readVersion = 0;
@@ -281,27 +283,26 @@ export function mountTextFile(parent: HTMLElement, options: TextFileOptions) {
     const externalButton = button(message.external, () => void openExternal(), 'M14 3h7v7M21 3l-11 11M11 5H3v16h16v-8');
     externalButton.disabled = true;
     externalButton.title = message.externalUnavailable;
+    // A lock on this tab only, not a modal: the rest of the Editor stays usable while the file is open in VSCode.
+    // It has no × and ignores Esc, since leaving must say whether to import the edits.
     const overlay = element('div', 'twpf-external-overlay');
     overlay.hidden = true;
-    overlay.setAttribute('role', 'dialog');
-    overlay.setAttribute('aria-label', message.externalTitle);
-    const externalCard = element('div', 'twpf-external-card');
-    const externalTitle = element('h3', '');
-    externalTitle.textContent = message.externalTitle;
-    const externalStatus = element('p', '');
+    const externalFrame = createPlusDialog(document, {title: message.externalTitle, size: 'small', dismissible: false,
+        className: 'twpf-external-dialog'});
+    const externalStatus = element('p', 'tw-plus-dialog__message');
     externalStatus.setAttribute('role', 'status');
-    const importButton = button(message.importExternal, () => void importExternal());
-    const cancelExternal = button(message.cancelExternal, () => {
+    const importButton = dialogAction(button(message.importExternal, () => void importExternal()), 'confirm');
+    const cancelExternal = dialogAction(button(message.cancelExternal, () => {
         if (externalBusy || disposed) return;
         externalEditor?.end();
         setExternalLocked(false);
         updateSaveState();
         externalButton.focus();
-    });
-    const externalActions = element('div', '');
-    externalActions.append(importButton, cancelExternal);
-    externalCard.append(externalTitle, externalStatus, externalActions);
-    overlay.append(externalCard);
+    }), 'cancel');
+    externalFrame.body.append(externalStatus);
+    externalFrame.actions(cancelExternal, importButton);
+    overlay.append(externalFrame.dialog);
+    externalFrame.dialog.show();
     const changes = button(message.changes, () => changeVisibility(true));
     const whole = button(message.whole, () => changeVisibility(false));
     const refresh = button(message.refresh, () => void loadBaseline());
@@ -418,9 +419,15 @@ export function mountTextFile(parent: HTMLElement, options: TextFileOptions) {
                 externalStatus.textContent = message.externalChanged;
                 return updateSaveState(message.externalChanged);
             }
-            if (beforeRead !== externalOriginal && source !== beforeRead && !browser?.confirm(message.externalReplace)) {
-                externalStatus.textContent = message.externalHint;
-                return updateSaveState();
+            if (beforeRead !== externalOriginal && source !== beforeRead && !await ask({title: message.externalReplaceTitle,
+                message: message.externalReplace, confirmLabel: message.externalReplaceConfirm, destructive: true})) {
+                if (!disposed) externalStatus.textContent = message.externalHint;
+                return disposed ? undefined : updateSaveState();
+            }
+            if (disposed) return;
+            if (serialize() !== beforeRead) {
+                externalStatus.textContent = message.externalChanged;
+                return updateSaveState(message.externalChanged);
             }
             const imported = EditorState.create({doc: source.replace(/^\uFEFF/u, ''),
                 extensions: mixed ? EditorState.lineSeparator.of('\n') : []}).doc;
@@ -600,7 +607,13 @@ export function mountTextFile(parent: HTMLElement, options: TextFileOptions) {
         isDirty: dirty,
         readUnsaved: () => !disposed && dirty() ? encoder.encode(serialize()) : undefined,
         requestClose() {
-            if (!saving && !externalLocked && (!dirty() || browser?.confirm(message.close))) options.close();
+            if (saving || externalLocked || closing) return;
+            if (!dirty()) {options.close(); return;}
+            closing = true;
+            void Promise.resolve(ask({title: message.closeTitle, message: message.close, confirmLabel: message.closeConfirm,
+                destructive: true})).then(discard => {
+                if (discard && !disposed && !saving && !externalLocked) options.close();
+            }, () => {}).finally(() => {closing = false;});
         },
         dispose() {
             disposed = true;
