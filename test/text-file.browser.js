@@ -15,6 +15,8 @@ async function open(t, locale = 'ja', {external, opfs = false, realCompanion} = 
     await build({configFile: false, logLevel: 'silent',
         root: fileURLToPath(new URL('..', import.meta.url)),
         build: {outDir: output, minify: false, target: 'es2017',
+            // As in the package build: the windows package's React components stay out of a page without React.
+            rolldownOptions: {treeshake: {moduleSideEffects: id => !id.includes('/@kubohiroya/turbowarp-plus-editor-windows/')}},
             lib: {entry: fileURLToPath(new URL('./text-file-page.js', import.meta.url)),
                 formats: ['es'], fileName: () => 'harness.js'}}});
     const harness = await readFile(path.join(output, 'harness.js'));
@@ -223,6 +225,12 @@ test('invalid external text keeps the tab locked until the user finishes without
     await page.getByRole('button', {name: 'VSCodeで編集', exact: true}).click();
     const dialog = page.getByRole('dialog', {name: 'VSCodeで編集中', exact: true});
     await expect(dialog.getByRole('button', {name: '終了して取り込む', exact: true})).toBeEnabled();
+    // The lock is the shared frame, kept in this tab: no ×, and Esc does not leave without saying whether to import.
+    await expect(dialog).toHaveClass(/tw-plus-dialog/);
+    await expect(dialog.locator('.tw-plus-dialog__close')).toHaveCount(0);
+    await expect(dialog.locator('.tw-plus-dialog-actions > button')).toHaveText(['取り込まずに終了', '終了して取り込む']);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeVisible();
     external.source = '\0invalid';
     await dialog.getByRole('button', {name: '終了して取り込む', exact: true}).click();
     await expect(dialog).toContainText('外部編集を利用できませんでした');
@@ -234,6 +242,24 @@ test('invalid external text keeps the tab locked until the user finishes without
     await expect(page.getByRole('button', {name: 'ファイルを保存', exact: true})).toBeDisabled();
     assert.equal(await page.evaluate(() => readSaved()), content);
     await expect.poll(() => external.closed).toBe(1);
+});
+
+test('closing a tab with unsaved edits asks in the shared frame', async t => {
+    const page = await open(t);
+    await page.evaluate(() => fileSession.requestClose());
+    assert.equal(await page.evaluate(() => globalThis.closedTabs), 1, 'a clean tab closes without asking');
+    await typeContent(page, '{"changed": true}');
+    await page.evaluate(() => fileSession.requestClose());
+    const question = page.getByRole('dialog', {name: '未保存の編集', exact: true});
+    await expect(question).toHaveClass(/tw-plus-dialog/);
+    await expect(question).toContainText('このファイルの未保存の編集を破棄しますか？');
+    await page.keyboard.press('Escape');
+    await expect(question).toHaveCount(0);
+    assert.equal(await page.evaluate(() => globalThis.closedTabs), 1, 'Esc keeps the tab');
+    await page.evaluate(() => fileSession.requestClose());
+    await question.locator('[data-dialog-action="delete"]').click();
+    await expect(question).toHaveCount(0);
+    assert.equal(await page.evaluate(() => globalThis.closedTabs), 2);
 });
 
 test('OPFS files round-trip through the real companion with an injected launcher', {

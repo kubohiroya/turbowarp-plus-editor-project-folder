@@ -60,7 +60,7 @@ function memoryDirectory(name) {
 
 const texts = node => [node.textContent, ...node.children.flatMap(texts)].filter(Boolean);
 const okButton = dialog => dialog.children.flatMap(function find(node) {
-    return node.tagName === 'BUTTON' ? [node] : node.children.flatMap(find);
+    return node.tagName === 'BUTTON' && node.dataset.dialogAction === 'confirm' ? [node] : (node.children ?? []).flatMap(find);
 })[0];
 
 function fakeEditor({picker, browser = false, browserStorage} = {}) {
@@ -78,7 +78,6 @@ function fakeEditor({picker, browser = false, browserStorage} = {}) {
     };
     const view = {
         clearTimeout() {}, setTimeout() {}, crypto: globalThis.crypto,
-        confirm(message) {confirms.push(message); return answer;},
         ...(picker ? {showDirectoryPicker: picker} : {}),
         ...(browser ? {navigator: {storage: {getDirectory: async () => opfs}}} : {})
     };
@@ -100,9 +99,11 @@ function fakeEditor({picker, browser = false, browserStorage} = {}) {
             };
             elements.push(node);
             return node;
-        }
+        },
+        createElementNS: () => ({children: [], setAttribute() {}, append() {}})
     };
-    const host = {isProjectDirty: () => false, beforeLoad() {}, onOpened() {}, onSaved() {}};
+    const host = {isProjectDirty: () => false, beforeLoad() {}, onOpened() {}, onSaved() {},
+        confirm(question) {confirms.push(question.message); return answer;}};
     const folder = mountProjectFolder({vm, document, host, browserStorage});
     const stored = async () => {
         const root = await opfs.getDirectoryHandle('turbowarp-plus', {create: true});

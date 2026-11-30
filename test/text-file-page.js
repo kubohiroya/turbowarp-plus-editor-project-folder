@@ -25,7 +25,7 @@ globalThis.mountFile = async ({content, locale = 'ja', path = 'project.source.js
         path, extension: path.split('.').pop(), content, locale, limit: 4 * 1024 * 1024,
         readHandle: async () => actualHandle ?? handle,
         readBaseline: async () => ({branch: 'main', head: 'abc12345', bytes: new TextEncoder().encode(content)}),
-        close() {}
+        close() {globalThis.closedTabs = (globalThis.closedTabs ?? 0) + 1;}
     });
     globalThis.readSaved = async () => actualHandle ? (await actualHandle.getFile()).text() : saved;
     globalThis.writeExternal = async text => {

@@ -109,13 +109,14 @@ function fakeDocument(view) {
         };
         return node;
     };
-    const document = {defaultView: view, createElement: element, body: element('body'), activeElement: null, dialogs};
+    const document = {defaultView: view, createElement: element, body: element('body'), activeElement: null, dialogs,
+        createElementNS: () => ({children: [], setAttribute() {}, append() {}})};
     document.activeElement = element('button');
     return document;
 }
 const texts = node => [node.textContent, ...node.children.flatMap(texts)].filter(Boolean);
 const okButton = dialog => dialog.children.flatMap(function find(node) {
-    return node.tagName === 'BUTTON' ? [node] : node.children.flatMap(find);
+    return node.tagName === 'BUTTON' && node.dataset.dialogAction === 'confirm' ? [node] : (node.children ?? []).flatMap(find);
 })[0];
 
 function mountFolder(t, {picker = () => assert.fail('Unexpected picker call'), locale, dirty = false} = {}) {
@@ -129,9 +130,9 @@ function mountFolder(t, {picker = () => assert.fail('Unexpected picker call'), l
         async loadProject(text) {loaded.push(JSON.parse(text));},
         toJSON: () => JSON.stringify(project)
     };
-    const document = fakeDocument({showDirectoryPicker: picker, clearTimeout, setTimeout,
-        confirm: text => {confirmations.push(text); return true;}});
-    const host = {isProjectDirty: () => dirty, beforeLoad() {}, onOpened: title => opened.push(title), onSaved() {}};
+    const document = fakeDocument({showDirectoryPicker: picker, clearTimeout, setTimeout});
+    const host = {isProjectDirty: () => dirty, beforeLoad() {}, onOpened: title => opened.push(title), onSaved() {},
+        confirm: question => {confirmations.push(question.message); return true;}};
     const session = mountProjectFolder({vm, document, host, locale});
     t.after(() => session.dispose());
     return {vm, session, loaded, opened, document, confirmations};

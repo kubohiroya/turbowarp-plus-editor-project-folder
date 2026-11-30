@@ -8,7 +8,7 @@ function fixture() {
         async createFromSnapshot(request) {await request.collectEdits(); const data = await request.prepareFiles(); writes.push(data); return 'opened';},
         async copyToFolder(request) {writes.push(request); await request.prepareFiles(); return {};},
         pickEmptyFolder: assert.fail};
-    const options = {folder, view: {confirm: () => true}, locale: 'en', flushEdits: async () => {},
+    const options = {folder, view: {}, confirm: () => true, locale: 'en', flushEdits: async () => {},
         unpackProject: () => ({files, warnings: []})};
     return {options, writes};
 }
@@ -20,7 +20,7 @@ test('snapshot creation verifies the current project after serialization and bef
 });
 test('omitted files require confirmation; cancellation writes nothing', async () => {
     const f=fixture(); f.options.unpackProject=() => ({files,warnings:[{path:'external.bin'}]});
-    f.options.view.confirm=question => {assert.match(question,/external.bin/); return false;};
+    f.options.confirm=question => {assert.deepEqual(question.details,['external.bin']); assert.equal(question.title,'Save Project Folder'); return false;};
     assert.equal(await createFolderSnapshotWorkflows(f.options).createFolder(async () => new Uint8Array(), () => true), false);
     assert.deepEqual(f.writes, []);
 });

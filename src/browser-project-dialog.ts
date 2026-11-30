@@ -1,3 +1,5 @@
+import {createPlusDialog, dialogAction, dialogActions} from '@kubohiroya/turbowarp-plus-editor-windows';
+import {askInDialog} from './ask.js';
 import type {BrowserProject, BrowserProjects} from './browser-projects.js';
 import {zipDirectory} from './zip.js';
 
@@ -9,7 +11,8 @@ const messages = {
         usage: (used: string, quota: string) => `Using ${used} of ${quota}.`,
         persisted: 'The browser keeps this storage until you clear it.',
         empty: 'No project folders are stored in this browser yet.',
-        name: 'Name', create: 'Create', open: 'Open', exportZip: 'Export ZIP', remove: 'Delete…', close: 'Close',
+        name: 'Name', create: 'Create', open: 'Open', exportZip: 'Export ZIP', remove: 'Delete…', close: 'Close', cancel: 'Cancel',
+        removeTitle: 'Delete Project Folder', removeConfirm: 'Delete',
         updated: (date: string) => `Updated ${date}`,
         confirmRemove: (title: string) => `Delete “${title}” from this browser? This cannot be undone. Export a ZIP first to keep a copy.`,
         failed: 'The browser storage could not be used.'
@@ -21,14 +24,14 @@ const messages = {
         usage: (used: string, quota: string) => `${quota} のうち ${used} を使っています。`,
         persisted: 'このブラウザーは、データを消すまでこの保存領域を残します。',
         empty: 'このブラウザーには、まだ作品フォルダがありません。',
-        name: '名前', create: '作成', open: '開く', exportZip: 'ZIP で書き出す', remove: '削除…', close: '閉じる',
+        name: '名前', create: '作成', open: '開く', exportZip: 'ZIP で書き出す', remove: '削除…', close: '閉じる', cancel: 'キャンセル',
+        removeTitle: '作品フォルダを削除', removeConfirm: '削除',
         updated: (date: string) => `更新: ${date}`,
         confirmRemove: (title: string) => `「${title}」をこのブラウザーから削除しますか？元に戻せません。残すには、先に ZIP で書き出してください。`,
         failed: 'ブラウザーの保存領域を使えませんでした。'
     }
 };
 
-const closeIcon = 'M4 4l8 8M12 4l-8 8';
 const actionIcons = {
     open: 'M1.5 12.5V3.5h5l2 2h6v2M1.5 12.5l2-5h11l-2 5Z',
     exportZip: 'M8 1.5v9m-3-3 3 3 3-3M2 10.5v4h12v-4',
@@ -106,41 +109,10 @@ export function chooseBrowserProject({document, projects, locale = 'en', purpose
     describeRepository?: DescribeBrowserRepository;
 }): Promise<BrowserProjectChoice | null> {
     const message = locale.startsWith('ja') ? messages.ja : messages.en;
-    const view = document.defaultView!;
-    const dialog = document.createElement('dialog');
+    const frame = createPlusDialog(document, {title: purpose === 'open' ? message.openTitle : message.createTitle,
+        closeLabel: message.close, size: 'medium'});
+    const {dialog} = frame;
     dialog.dataset.browserProjects = purpose;
-    dialog.setAttribute('aria-labelledby', 'tw-plus-browser-projects-title');
-    Object.assign(dialog.style, {
-        width: 'min(34rem, calc(100vw - 2rem))', maxHeight: 'calc(100vh - 4rem)', padding: '1rem 1.25rem',
-        background: 'Canvas', color: 'CanvasText', border: '1px solid GrayText', borderRadius: '0.5rem',
-        fontFamily: 'inherit', fontSize: '0.875rem', boxSizing: 'border-box'
-    });
-    const header = document.createElement('header');
-    Object.assign(header.style, {display: 'flex', alignItems: 'center', gap: '0.5rem', marginBlockEnd: '0.5rem'});
-    const heading = document.createElement('h2');
-    heading.id = 'tw-plus-browser-projects-title';
-    heading.textContent = purpose === 'open' ? message.openTitle : message.createTitle;
-    Object.assign(heading.style, {flex: '1', margin: '0', fontSize: '1rem'});
-    const close = document.createElement('button');
-    close.type = 'button';
-    close.dataset.browserProjectsClose = '';
-    close.title = message.close;
-    close.setAttribute('aria-label', message.close);
-    Object.assign(close.style, {display: 'grid', placeItems: 'center', width: '2rem', height: '2rem', padding: '0',
-        background: 'transparent', color: 'inherit', border: '0', borderRadius: '0.25rem', cursor: 'pointer'});
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('viewBox', '0 0 16 16');
-    svg.setAttribute('width', '16');
-    svg.setAttribute('height', '16');
-    svg.setAttribute('aria-hidden', 'true');
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute('d', closeIcon);
-    path.setAttribute('stroke', 'currentColor');
-    path.setAttribute('stroke-width', '1.5');
-    path.setAttribute('stroke-linecap', 'round');
-    svg.append(path);
-    close.append(svg);
-    header.append(heading, close);
     const note = document.createElement('p');
     note.textContent = message.note;
     Object.assign(note.style, {margin: '0 0 0.25rem'});
@@ -151,7 +123,7 @@ export function chooseBrowserProject({document, projects, locale = 'en', purpose
     status.setAttribute('role', 'alert');
     status.hidden = true;
     Object.assign(status.style, {margin: '0 0 0.75rem'});
-    dialog.append(header, note, usage, status);
+    frame.body.append(note, usage, status);
 
     let settled = false;
     let resolveChoice: (choice: BrowserProjectChoice | null) => void;
@@ -159,7 +131,7 @@ export function chooseBrowserProject({document, projects, locale = 'en', purpose
     const finish = (choice: BrowserProjectChoice | null) => {
         if (settled) return;
         settled = true;
-        if (dialog.open) dialog.close();
+        frame.close();
         dialog.remove();
         resolveChoice(choice);
     };
@@ -181,18 +153,13 @@ export function chooseBrowserProject({document, projects, locale = 'en', purpose
             dialog.removeAttribute('aria-busy');
         }
     };
-    close.addEventListener('click', () => finish(null));
-    dialog.addEventListener('cancel', event => {
-        event.preventDefault();
-        finish(null);
-    });
+    // The × and Esc close the frame; every way out ends here.
     dialog.addEventListener('close', () => finish(null));
 
     if (purpose === 'create') {
         const form = document.createElement('form');
-        Object.assign(form.style, {display: 'flex', gap: '0.5rem', alignItems: 'end'});
         const label = document.createElement('label');
-        Object.assign(label.style, {display: 'grid', gap: '0.25rem', flex: '1'});
+        Object.assign(label.style, {display: 'grid', gap: '0.25rem'});
         const caption = document.createElement('span');
         caption.textContent = message.name;
         const input = document.createElement('input');
@@ -205,7 +172,11 @@ export function chooseBrowserProject({document, projects, locale = 'en', purpose
         const submit = document.createElement('button');
         submit.type = 'submit';
         submit.textContent = message.create;
-        form.append(label, submit);
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.textContent = message.cancel;
+        cancel.addEventListener('click', () => finish(null));
+        form.append(label, dialogActions(document, dialogAction(cancel, 'cancel'), dialogAction(submit, 'confirm')));
         form.addEventListener('submit', event => {
             event.preventDefault();
             const name = input.value.trim();
@@ -216,7 +187,7 @@ export function chooseBrowserProject({document, projects, locale = 'en', purpose
                     createdAt: created.createdAt, updatedAt: created.updatedAt}, directory: created.directory});
             });
         });
-        dialog.append(form);
+        frame.body.append(form);
     } else {
         const list = document.createElement('ul');
         list.dataset.browserProjectsList = '';
@@ -296,7 +267,9 @@ export function chooseBrowserProject({document, projects, locale = 'en', purpose
                     }),
                     button(message.exportZip, 'exportZip', () => exportBrowserProject(document, projects, project)),
                     button(message.remove, 'remove', async () => {
-                        if (!view.confirm(message.confirmRemove(project.title))) return;
+                        if (!await askInDialog(document, locale, {title: message.removeTitle,
+                            message: message.confirmRemove(project.title), confirmLabel: message.removeConfirm,
+                            destructive: true})) return;
                         await projects.remove(project.id);
                         await render();
                         await showUsage();
@@ -358,7 +331,7 @@ export function chooseBrowserProject({document, projects, locale = 'en', purpose
             };
             for (let worker = 0; worker < Math.min(3, pending.length); worker++) void loadDetails();
         };
-        dialog.append(list);
+        frame.body.append(list);
         void run(render);
     }
     const showUsage = async () => {
@@ -371,8 +344,8 @@ export function chooseBrowserProject({document, projects, locale = 'en', purpose
         usage.hidden = !parts.length;
     };
     void showUsage();
-    document.body.append(dialog);
-    dialog.showModal();
-    (dialog.querySelector('input') ?? dialog.querySelector('[data-browser-projects-list] button') ?? close as HTMLElement)?.focus();
+    frame.showModal();
+    (dialog.querySelector('input') ?? dialog.querySelector('[data-browser-projects-list] summary') ??
+        dialog.querySelector('.tw-plus-dialog__close') as HTMLElement | null)?.focus();
     return result;
 }

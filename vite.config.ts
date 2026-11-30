@@ -15,6 +15,9 @@ export default defineConfig({
         rolldownOptions: {
             // The explorer renders with the host's React; Headless Tree is bundled.
             plugins: [esmExternalRequirePlugin({external: ['react', 'react-dom']})],
+            // The dialog frame comes from the windows package, whose entry also holds its React components. Its modules
+            // have no side effects, so the entries without React leave those components, and React, out.
+            treeshake: {moduleSideEffects: id => !id.includes('/@kubohiroya/turbowarp-plus-editor-windows/')},
             // Code both entries use; it never imports React.
             output: {chunkFileNames: 'shared-[hash].js'}
         }

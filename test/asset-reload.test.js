@@ -119,7 +119,7 @@ function setup() {
         visibilityState: 'visible',
         defaultView: {showDirectoryPicker: () => assert.fail('Unexpected picker call'), setTimeout() {}, clearTimeout() {},
             setInterval() {}, clearInterval() {}, addEventListener() {},
-            removeEventListener() {}, confirm: () => false},
+            removeEventListener() {}},
         body: {append() {}}, addEventListener() {}, removeEventListener() {},
         createElement(tag) {
             const listeners = new Map();
@@ -131,7 +131,7 @@ function setup() {
         }
     };
     const mounted = mountProjectFolder({vm, document, autoReload: false, host: {
-        isProjectDirty: () => state.dirty, beforeLoad() {}, onOpened() {}, onSaved() {},
+        isProjectDirty: () => state.dirty, beforeLoad() {}, onOpened() {}, onSaved() {}, confirm: () => false,
         blockReload: {isRunning: () => state.running, subscribe: () => () => {}, assetLoaders: {loadCostume, loadSound},
             onApplied() {
                 if (state.failApply) throw new Error('Host refresh failed');
