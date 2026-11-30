@@ -830,7 +830,7 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
                 const added = new Map<string, Uint8Array>();
                 for (const [name, kind] of newAssets) {
                     const data = assetData(name, kind);
-                    if (!data) return unsupported(`The data of ${name} is not in the Editor`);
+                    if (!data) return unsupported(`The data of ${name} is not in Plus Editor`);
                     const [id, format] = name.split('.');
                     const asset = vm.runtime.storage.createAsset(assetTypeFor(vm.runtime.storage, kind, format), format, data.slice(), null, true);
                     if (asset.assetId !== id) return unsupported(`Asset hash mismatch: ${name}`);
