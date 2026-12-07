@@ -52,14 +52,18 @@ function folder(project, assets, {embedded = {formatVersion: 1, extensions: []},
                 },
                 async createWritable() {
                     let pending = new Uint8Array();
+                    // Like Chromium, an open writable keeps its data in a swap file beside the file until it closes.
+                    const swap = `${name}.crswap`;
+                    files.set(swap, entry(new Uint8Array()));
                     return {
                         async write(data) {pending = new Uint8Array(data);},
                         async close() {
+                            files.delete(swap);
                             if (failures.has(prefix + name)) throw new DOMException('failed', 'InvalidStateError');
                             files.set(name, entry(pending));
                             log.push(`write ${prefix}${name}`);
                         },
-                        async abort() {}
+                        async abort() {files.delete(swap);}
                     };
                 }
             };
