@@ -149,13 +149,18 @@ const getFile = async (dir: FileSystemDirectoryHandle | null, name: string) =>
 export const fileVersion = (file: File) => `${file.size}:${file.lastModified}`;
 const fileBytes = async (file: File) => new Uint8Array(await file.arrayBuffer());
 const readBytes = async (dir: FileSystemDirectoryHandle | null, name: string) => fileBytes(await getFile(dir, name));
+/**
+ * Chromium keeps the data of an open writable in `<name>.crswap` beside the file until it closes. A save checks the
+ * folder while it rewrites an extension or actor state file in place, so that swap file is not a source file.
+ */
+const isSwapFile = (name: string) => name.endsWith('.crswap');
 const readNames = async (dir: FileSystemDirectoryHandle | null) => {
     const names = new Set<string>();
     if (!dir) return names;
     // Directory iteration is available alongside the picker, but absent from older DOM typings.
     for await (const entry of (dir as FileSystemDirectoryHandle & {values(): AsyncIterable<FileSystemHandle>}).values()) {
         if (entry.kind !== 'file') return unsupported('Nested entries are outside the supported source format');
-        names.add(entry.name);
+        if (!isSwapFile(entry.name)) names.add(entry.name);
     }
     return names;
 };
