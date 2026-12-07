@@ -21,7 +21,7 @@ const directory = {
         return {async getFile() {return new Blob([JSON.stringify(files.get(name))]);}};
     },
     async getDirectoryHandle(name) {
-        assert.ok(name === 'assets' || name === 'extensions', name);
+        assert.ok(name === 'assets' || name === 'extensions' || name === 'actor-states', name);
         return {values: () => []};
     }
 };

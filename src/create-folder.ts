@@ -1,4 +1,6 @@
-import {extensionsFile, fileVersion, FolderError, manifestFile, paletteFile, projectFile, readFolder, sameBytes, unsupported} from './source.js';
+import {isActorStatePath} from '@kubohiroya/sb3-toolchain/browser';
+import {extensionsFile, fileVersion, FolderError, manifestFile, paletteFile, projectFile, readFolder, sameBytes, stateDirectory,
+    unsupported} from './source.js';
 import type {Storage} from './source.js';
 import {editorDirectory, screenStateFile} from './explorer-state.js';
 
@@ -7,7 +9,7 @@ const manifests = new Set<string>([projectFile, manifestFile, extensionsFile]);
 const optionalManifests = new Set<string>([paletteFile]);
 // The Editor's screen state, which sb3-toolchain unpacks from an SB3 that carries one. Opening the folder reads it.
 const screenStatePath = `${editorDirectory}/${screenStateFile}`;
-const sourceDirectories = ['assets', 'extensions'];
+const sourceDirectories = ['assets', 'extensions', stateDirectory];
 const sourcePath = /^(?:assets\/[a-f0-9]{32}\.[A-Za-z0-9]+|extensions\/[A-Za-z0-9._-]+\.(?:js|manifest\.json))$/u;
 
 type IterableDirectory = FileSystemDirectoryHandle & {values(): AsyncIterable<FileSystemHandle>};
@@ -44,7 +46,7 @@ export async function createProjectFolder({directory, files, storage, overwrite 
         if (!files.has(filename)) return unsupported(`Missing ${filename}`);
     }
     for (const [filename, bytes] of files) {
-        if ((!manifests.has(filename) && !optionalManifests.has(filename) && filename !== screenStatePath && !sourcePath.test(filename)) ||
+        if ((!manifests.has(filename) && !optionalManifests.has(filename) && filename !== screenStatePath && !sourcePath.test(filename) && !isActorStatePath(filename)) ||
             !(bytes instanceof Uint8Array)) {
             return unsupported(`Invalid project folder entry: ${filename}`);
         }

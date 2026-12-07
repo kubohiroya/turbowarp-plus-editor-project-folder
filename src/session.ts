@@ -1,4 +1,5 @@
-import {assetKey, assetTypeFor, assertFolderUnchanged, collapsePalette, encodePalette, expandPalette, extensionsFile, fileVersion,
+import {assetKey, assetTypeFor, assertFolderUnchanged, collapsePalette, collapseStates, encodePalette, expandPalette, expandStates,
+    extensionsFile, fileVersion, stateDirectory,
     equal, FolderError, manifestFile, paletteFile, parseProject, planExtensionSave, projectAssets, projectChanges, projectFile, isProjectFolder,
     readFolder, readFolderUpdate, sameBytes, unsupported} from './source.js';
 import type {Asset, AssetKind, FolderSource, FolderUpdate, JsonObject, Project, Storage} from './source.js';
@@ -272,9 +273,18 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
         const {source} = session;
         // Edits apply to the project as the VM saw it, with palette comments in full, so that a renamed sprite keeps
         // its settings. The comments then move back to block-palette.json for the folder.
-        const expanded = projectChanges(expandPalette(source.project, source.palette), session.baseline, edited,
-            identity(session, edited));
-        const collapsed = expanded ? collapsePalette(expanded) : null;
+        // Actor state documents likewise move back to their files in actor-states/.
+        const expanded = projectChanges(expandStates(expandPalette(source.project, source.palette), source.stateBytes),
+            session.baseline, edited, identity(session, edited));
+        const paletteCollapsed = expanded ? collapsePalette(expanded) : null;
+        const statesCollapsed = paletteCollapsed ? collapseStates(paletteCollapsed.project) : null;
+        const collapsed = paletteCollapsed && statesCollapsed ? {project: statesCollapsed.project, document: paletteCollapsed.document} : null;
+        const states = statesCollapsed ? statesCollapsed.files : source.stateBytes;
+        const stateWrites = [...states].filter(([name, bytes]) => {
+            const previous = source.stateBytes.get(name);
+            return !previous || !sameBytes(previous, bytes);
+        });
+        const stateRemoved = [...source.stateBytes.keys()].filter(name => !states.has(name));
         // A change to palette settings alone leaves the project file as it was.
         const result = collapsed && !equal(collapsed.project, source.project) ? collapsed.project : null;
         const palette = collapsed ? collapsed.document : source.palette;
@@ -288,7 +298,7 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
         const removed = [...source.bytes.keys()].filter(name => !needed.has(name));
         // The manifest changes with the asset list and when the folder moves between format 1 and 2.
         const manifestChanged = added.length > 0 || removed.length > 0 || (paletteBytes === null) !== (previousPalette === null);
-        return {result, extensionSave, added, removed, palette, paletteBytes, paletteChanged, manifestChanged};
+        return {result, extensionSave, added, removed, palette, paletteBytes, paletteChanged, manifestChanged, stateWrites, stateRemoved};
     };
     // The explorer's tree from the folder's screen state. It can arrive before or after the folder is current.
     let expectingTree = false;
@@ -525,13 +535,15 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
             const paths = new Set<string>();
             if (!current) return paths;
             try {
-                const {result, extensionSave, added, removed, paletteChanged, manifestChanged} = planSave(current, snapshot());
+                const {result, extensionSave, added, removed, paletteChanged, manifestChanged, stateWrites, stateRemoved} =
+                    planSave(current, snapshot());
                 if (result) paths.add(projectFile);
                 if (extensionSave.manifestChanged) paths.add(extensionsFile);
                 if (manifestChanged) paths.add(manifestFile);
                 if (paletteChanged) paths.add(paletteFile);
                 for (const name of [...added.map(([name]) => name), ...removed]) paths.add(`assets/${name}`);
                 for (const name of [...extensionSave.writes.keys(), ...extensionSave.removed]) paths.add(`extensions/${name}`);
+                for (const name of [...stateWrites.map(([name]) => name), ...stateRemoved]) paths.add(`${stateDirectory}/${name}`);
             } catch (error) {
                 if (!(error instanceof FolderError)) throw error;
                 if (host.isProjectDirty()) paths.add(projectFile);
@@ -542,7 +554,7 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
         readUnsavedFile(path: string): Uint8Array | null | undefined {
             if (!current || busy) return;
             try {
-                const {result, extensionSave, added, removed, paletteBytes, paletteChanged, manifestChanged} =
+                const {result, extensionSave, added, removed, paletteBytes, paletteChanged, manifestChanged, stateWrites, stateRemoved} =
                     planSave(current, snapshot());
                 if (path === projectFile && result) return encodeJson(extensionSave.project);
                 if (path === extensionsFile && extensionSave.manifestChanged) return encodeJson(extensionSave.embedded);
@@ -558,6 +570,10 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
                 if (path.startsWith('extensions/')) {
                     const name = path.slice('extensions/'.length);
                     return extensionSave.removed.includes(name) ? null : extensionSave.writes.get(name);
+                }
+                if (path.startsWith(`${stateDirectory}/`)) {
+                    const name = path.slice(stateDirectory.length + 1);
+                    return stateRemoved.includes(name) ? null : stateWrites.find(([state]) => state === name)?.[1];
                 }
             } catch (error) {
                 if (!(error instanceof FolderError)) throw error;
@@ -822,8 +838,8 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
                 const saveRevision = revision;
                 const edited = snapshot();
                 const ids = identify(edited);
-                const {result, extensionSave, added: newAssets, removed, palette, paletteBytes, paletteChanged, manifestChanged} =
-                    planSave(session, edited);
+                const {result, extensionSave, added: newAssets, removed, palette, paletteBytes, paletteChanged, manifestChanged,
+                    stateWrites, stateRemoved} = planSave(session, edited);
                 await assertFolderUnchanged(session.source);
                 active(session);
                 const {source} = session;
@@ -836,7 +852,8 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
                     if (asset.assetId !== id) return unsupported(`Asset hash mismatch: ${name}`);
                     added.set(name, data);
                 }
-                if (!result && !removed.length && !extensionSave.removed.length && !paletteChanged && !manifestChanged) {
+                if (!result && !removed.length && !extensionSave.removed.length && !paletteChanged && !manifestChanged &&
+                    !stateWrites.length && !stateRemoved.length) {
                     const screenState = await finishSave(session, saveRevision);
                     notify();
                     return {status: 'unchanged', sourceRemoved: [], screenState};
@@ -846,6 +863,10 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
                 const assets = {directory: await source.directory.getDirectoryHandle('assets', {create: true}), files: source.bytes, prefix: 'assets/'};
                 const extensions = {directory: await source.directory.getDirectoryHandle('extensions', {create: true}),
                     files: source.extensionBytes, prefix: 'extensions/'};
+                // Only a project with actor state documents has the directory; a save that removes them all keeps it.
+                const stateFolder = stateWrites.length || stateRemoved.length ?
+                    await source.directory.getDirectoryHandle(stateDirectory, {create: true}) : null;
+                const states = {directory: stateFolder ?? source.directory, files: source.stateBytes, prefix: `${stateDirectory}/`};
                 const undo: (() => Promise<void>)[] = [];
                 const write = async ({directory, files, prefix}: SaveDirectory, name: string, data: Uint8Array) => {
                     const previous = files.get(name);
@@ -896,6 +917,7 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
                 try {
                     for (const [name, data] of added) await write(assets, name, data);
                     for (const [name, data] of extensionSave.writes) await write(extensions, name, data);
+                    for (const [name, data] of stateWrites) await write(states, name, data);
                     if (paletteBytes && paletteChanged) await write(root, paletteFile, paletteBytes);
                     if (manifest) await write(root, manifestFile, manifest);
                     if (extensionSave.manifestChanged) {
@@ -911,7 +933,8 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
                 source.palette = palette;
                 const removedRoot = paletteBytes === null && paletteChanged ? [paletteFile] : [];
                 for (const [{directory, files, prefix}, names] of
-                    [[root, removedRoot], [assets, removed], [extensions, extensionSave.removed]] as const) {
+                    [[root, removedRoot], [assets, removed], [extensions, extensionSave.removed],
+                        [states, stateFolder ? stateRemoved : []]] as const) {
                     for (const name of names) {
                         try {
                             const file = await (await directory.getFileHandle(name)).getFile();

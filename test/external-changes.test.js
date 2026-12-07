@@ -454,3 +454,26 @@ test('extension files, metadata and references wait for a validated whole reload
     await settle();
     assert.equal(editor.state.loads.length, 3, 'invalid references never reach the VM');
 });
+
+test('an actor state file edited, added or removed outside the Editor is an external change', async t => {
+    const initial = {...projectAt({x: 0, y: 0}), extensionStorage: {twplusactorstate: {files: 'directory:actor-states'}}};
+    const editor = setup({initial});
+    t.after(() => editor.mounted.dispose());
+    editor.disk.write('actor-states/start.yml', 'kind: actor-state\nversion: 1\nx: 1\n');
+    await editor.open();
+    assert.deepEqual(editor.state.loads[0].extensionStorage,
+        {twplusactorstate: {files: {'actor-states/start.yml': 'kind: actor-state\nversion: 1\nx: 1\n'}}});
+    assert.equal(await editor.mounted.checkForExternalChanges(), 'unchanged');
+    editor.disk.write('actor-states/start.yml', 'kind: actor-state\nversion: 1\nx: 2\n');
+    assert.equal(await editor.mounted.checkForExternalChanges(), 'changed');
+});
+
+test('a file added to actor-states/ outside the Editor is an external change', async t => {
+    const initial = {...projectAt({x: 0, y: 0}), extensionStorage: {twplusactorstate: {files: 'directory:actor-states'}}};
+    const editor = setup({initial});
+    t.after(() => editor.mounted.dispose());
+    await editor.open();
+    assert.deepEqual(editor.state.loads[0].extensionStorage, {twplusactorstate: {files: {}}});
+    editor.disk.write('actor-states/added.yml', 'kind: actor-state\nversion: 1\n');
+    assert.equal(await editor.mounted.checkForExternalChanges(), 'changed');
+});

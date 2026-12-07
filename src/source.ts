@@ -1,5 +1,6 @@
-import {applyBlockPaletteComments, blockPaletteFile, extractBlockPalette, resolveBlockPaletteReferences,
-    serializeBlockPaletteDocument, validateBlockPaletteDocument} from '@kubohiroya/sb3-toolchain/browser';
+import {actorStateDirectory, applyBlockPaletteComments, blockPaletteFile, extractActorStates, extractBlockPalette,
+    hasActorStateReference, resolveActorStates, resolveBlockPaletteReferences, serializeBlockPaletteDocument,
+    validateBlockPaletteDocument} from '@kubohiroya/sb3-toolchain/browser';
 import type {BlockPaletteDocument} from '@kubohiroya/sb3-toolchain/browser';
 
 export type Json = null | boolean | number | string | Json[] | {[key: string]: Json};
@@ -17,6 +18,8 @@ const screenStateEntry = 'tw-plus/workspace.json';
 /** Block palette settings of source format 2. Format 1 folders have no such file. */
 export const paletteFile = blockPaletteFile;
 const embeddedReference = 'embedded-extension:';
+/** The directory of actor state documents, one YAML file each, which `project.source.json` refers to. */
+export const stateDirectory = actorStateDirectory;
 
 export class FolderError extends Error {
     code: 'conflict' | 'unsupported';
@@ -73,6 +76,8 @@ type FolderFiles = {
     directory: FileSystemDirectoryHandle;
     bytes: Map<string, Uint8Array>;
     extensionBytes: Map<string, Uint8Array>;
+    /** The files in `actor-states/`, by file name. */
+    stateBytes: Map<string, Uint8Array>;
 };
 export type FolderSource = FolderFiles & {
     project: Project;
@@ -109,6 +114,34 @@ export const collapsePalette = (project: Project): {project: Project; document: 
     const {document} = palette(() => extractBlockPalette(copy as ToolchainProject));
     return {project: copy, document};
 };
+
+// The toolchain reports broken actor state files with a plain Error; the Editor treats it as an unsupported folder.
+const actorStates = <T>(action: () => T): T => {
+    try {
+        return action();
+    } catch (error) {
+        if (error instanceof FolderError) throw error;
+        return unsupported(`Invalid actor state files: ${error instanceof Error ? error.message : String(error)}`);
+    }
+};
+const statePaths = (files: ReadonlyMap<string, Uint8Array>) =>
+    new Map([...files].map(([name, bytes]) => [`${stateDirectory}/${name}`, bytes]));
+/** A copy of a folder project with the actor state files put back into its extension storage, as the VM loads it. */
+export const expandStates = (project: Project, files: ReadonlyMap<string, Uint8Array>): Project => {
+    if (!files.size && !hasActorStateReference(project as ToolchainProject)) return project;
+    const copy = structuredClone(project);
+    actorStates(() => resolveActorStates(copy as ToolchainProject, statePaths(files)));
+    return copy;
+};
+/** Moves the actor state documents of a project in the Editor's form into files, by file name. */
+export const collapseStates = (project: Project): {project: Project; files: Map<string, Uint8Array>} => {
+    const copy = structuredClone(project);
+    const extracted = extractActorStates(copy as ToolchainProject);
+    const files = new Map([...extracted].map(([path, bytes]) => [path.slice(stateDirectory.length + 1), bytes]));
+    return {project: copy, files};
+};
+export const actorStateReferenceChanged = (before: Project, after: Project) =>
+    hasActorStateReference(before as ToolchainProject) !== hasActorStateReference(after as ToolchainProject);
 export const encodePalette = (document: BlockPaletteDocument) => new TextEncoder().encode(serializeBlockPaletteDocument(document));
 
 const getFile = async (dir: FileSystemDirectoryHandle | null, name: string) =>
@@ -354,18 +387,21 @@ export async function readFolder(directory: FileSystemDirectoryHandle, storage: 
         return unsupported('Asset references and archiveEntries do not match', 'asset');
     }
     expected.delete('project.json');
-    const [assets, extensions] = await Promise.all([readDirectory(directory, 'assets'), readDirectory(directory, 'extensions')]);
+    const [assets, extensions, states] = await Promise.all([readDirectory(directory, 'assets'),
+        readDirectory(directory, 'extensions'), readDirectory(directory, stateDirectory)]);
     const scripts = extensionNames(extensionManifest.extensions);
     if (!sameNames(await readNames(assets), expected)) return unsupported('Unexpected or missing asset files', 'asset');
     if (!sameNames(await readNames(extensions), scripts)) return unsupported('Unexpected or missing source files');
     const bytes = new Map(await Promise.all([...expected].map(name => readEntry(assets, name, 'assets/'))));
     const extensionBytes = new Map(await Promise.all(scripts.map(name => readEntry(extensions, name, 'extensions/'))));
-    const loaded = expandPalette(project, paletteDocument);
+    const stateBytes = new Map(await Promise.all([...await readNames(states)].sort()
+        .map(name => readEntry(states, name, `${stateDirectory}/`))));
+    const loaded = expandStates(expandPalette(project, paletteDocument), stateBytes);
     const loadText = extensionManifest.extensions.length ? JSON.stringify({...loaded, extensionURLs: {
         ...extensionURLs(project),
         ...Object.fromEntries(extensionManifest.extensions.map(entry =>
             [entry.id, encodeDataUrl(entry, extensionBytes.get(`${entry.id}.js`)!)]))
-    }}) : paletteDocument ? JSON.stringify(loaded) : projectText;
+    }}) : loaded !== project ? JSON.stringify(loaded) : projectText;
     const storageAssets = new Map<string, Asset>();
     for (const [name, kind] of references) {
         const [id, format] = name.split('.');
@@ -374,8 +410,8 @@ export async function readFolder(directory: FileSystemDirectoryHandle, storage: 
         if (asset.assetId !== id) return unsupported(`Asset hash mismatch: ${name}`, 'asset');
         storageAssets.set(assetKey(type, id, format), asset);
     }
-    return {versions, files, directory, bytes, extensionBytes, project, loadText, storageAssets, embedded: extensionManifest,
-        palette: paletteDocument};
+    return {versions, files, directory, bytes, extensionBytes, stateBytes, project, loadText, storageAssets,
+        embedded: extensionManifest, palette: paletteDocument};
 }
 
 const missingEntry = (error: unknown) => error instanceof DOMException && ['NotFoundError', 'TypeMismatchError'].includes(error.name);
@@ -407,11 +443,13 @@ export async function readFolderUpdate(source: FolderSource, previous: FolderUpd
     versionsToCache: Map<string, string>, verifyContents = false): Promise<DiskChange> {
     const {directory, versions} = source;
     try {
-        const [assets, extensions, project] = await Promise.all([
-            readDirectory(directory, 'assets'), readDirectory(directory, 'extensions'), getFile(directory, projectFile)
+        const [assets, extensions, states, project] = await Promise.all([
+            readDirectory(directory, 'assets'), readDirectory(directory, 'extensions'), readDirectory(directory, stateDirectory),
+            getFile(directory, projectFile)
         ]);
-        const [assetNames, extensionNames] = await Promise.all([readNames(assets), readNames(extensions)]);
-        if (!sameNames(assetNames, source.bytes.keys()) || !sameNames(extensionNames, source.extensionBytes.keys())) return 'structure';
+        const [assetNames, extensionNames, stateNames] = await Promise.all([readNames(assets), readNames(extensions), readNames(states)]);
+        if (!sameNames(assetNames, source.bytes.keys()) || !sameNames(extensionNames, source.extensionBytes.keys()) ||
+            !sameNames(stateNames, source.stateBytes.keys())) return 'structure';
         const unchangedEntry = async (dir: FileSystemDirectoryHandle | null, name: string, path: string, bytes: Uint8Array) => {
             const file = await getFile(dir, name);
             const version = fileVersion(file);
@@ -424,7 +462,8 @@ export async function readFolderUpdate(source: FolderSource, previous: FolderUpd
             ...[...source.files].filter(([name]) => name !== projectFile)
                 .map(([name, bytes]) => unchangedEntry(directory, name, name, bytes)),
             ...[...source.bytes].map(([name, bytes]) => unchangedEntry(assets, name, `assets/${name}`, bytes)),
-            ...[...source.extensionBytes].map(([name, bytes]) => unchangedEntry(extensions, name, `extensions/${name}`, bytes))
+            ...[...source.extensionBytes].map(([name, bytes]) => unchangedEntry(extensions, name, `extensions/${name}`, bytes)),
+            ...[...source.stateBytes].map(([name, bytes]) => unchangedEntry(states, name, `${stateDirectory}/${name}`, bytes))
         ]);
         if (unchanged.includes(false)) return 'structure';
         const version = fileVersion(project);
@@ -438,7 +477,9 @@ export async function readFolderUpdate(source: FolderSource, previous: FolderUpd
         }
         if (previous?.version === version && sameBytes(bytes, previous.bytes)) return previous;
         const updated = parseProject(new TextDecoder('utf-8', {fatal: true}).decode(bytes));
-        if (!equal(source.project.extensionURLs, updated.extensionURLs)) return 'structure';
+        if (!equal(source.project.extensionURLs, updated.extensionURLs) || actorStateReferenceChanged(source.project, updated)) {
+            return 'structure';
+        }
         return {version, bytes, project: updated};
     } catch (error) {
         // Well-formed JSON outside the partial scope needs a whole reload. Anything else may be a write in
@@ -449,12 +490,15 @@ export async function readFolderUpdate(source: FolderSource, previous: FolderUpd
 
 export async function assertFolderUnchanged(source: FolderSource) {
     try {
-        const [assets, extensions] = await Promise.all([
-            readDirectory(source.directory, 'assets'), readDirectory(source.directory, 'extensions')
+        const [assets, extensions, states] = await Promise.all([
+            readDirectory(source.directory, 'assets'), readDirectory(source.directory, 'extensions'),
+            readDirectory(source.directory, stateDirectory)
         ]);
         if (!sameNames(await readNames(assets), source.bytes.keys()) ||
-            !sameNames(await readNames(extensions), source.extensionBytes.keys())) throw new FolderError('conflict');
-        for (const [directory, files] of [[source.directory, source.files], [assets, source.bytes], [extensions, source.extensionBytes]] as const) {
+            !sameNames(await readNames(extensions), source.extensionBytes.keys()) ||
+            !sameNames(await readNames(states), source.stateBytes.keys())) throw new FolderError('conflict');
+        for (const [directory, files] of [[source.directory, source.files], [assets, source.bytes], [extensions, source.extensionBytes],
+            [states, source.stateBytes]] as const) {
             for (const [name, bytes] of files) {
                 if (!sameBytes(await readBytes(directory, name), bytes)) throw new FolderError('conflict');
             }

@@ -42,7 +42,8 @@ const sameFiles = (left: Map<string, Uint8Array>, right: Map<string, Uint8Array>
     });
 
 export const sameFolderContents = (left: FolderSource, right: FolderSource) =>
-    sameFiles(left.files, right.files) && sameFiles(left.bytes, right.bytes) && sameFiles(left.extensionBytes, right.extensionBytes);
+    sameFiles(left.files, right.files) && sameFiles(left.bytes, right.bytes) && sameFiles(left.extensionBytes, right.extensionBytes) &&
+    sameFiles(left.stateBytes, right.stateBytes);
 
 export const changedAssetLists = (before: Project, after: Project) =>
     before.targets.some((target, index) => !equal(target.costumes, after.targets[index]?.costumes) ||

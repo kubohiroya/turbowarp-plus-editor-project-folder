@@ -86,6 +86,14 @@ A host that had its own helpers replaces them like this:
 - `root` is the project folder itself unless a host passes `root` to `openDirectory`.
 - `OpenResult` has the new value `'not-project'`. A host that compared the result with `'opened'` and `'cancelled'` only should handle it.
 
+## Actor state documents
+
+Actor state documents ([`turbowarp-plus-editor-actor-state`](https://github.com/kubohiroya/turbowarp-plus-editor-actor-state)) are kept as one YAML file each, `actor-states/<name>.yml` (see [sb3-toolchain source format v1](https://github.com/kubohiroya/sb3-toolchain/blob/main/docs/source-format-v1.md)). `project.source.json` holds only the reference `directory:actor-states` in `extensionStorage.twplusactorstate.files`.
+
+- **Opening** reads the files in `actor-states/` in path order and puts them back into the project's storage for the VM. A folder with files there but no reference, or with a file the extension cannot name or that is not UTF-8, is not opened.
+- **Saving** writes the VM's documents to their files, only the ones that changed, and deletes the file of a document the project no longer has. The first document creates `actor-states/` and writes the reference into `project.source.json`.
+- **A change outside the Editor** to a file in `actor-states/`, or a file added or removed there, is a structural change that waits for **Reload Whole Project**. A save never overwrites a file changed outside the Editor.
+
 ## Block palette settings
 
 TurboWarp Plus Editor now saves block palette settings in its screen state (`.tw-plus/workspace.json`). Reading and writing format 2, described here, stays for project folders made before that.
