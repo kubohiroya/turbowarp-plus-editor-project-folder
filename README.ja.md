@@ -86,6 +86,14 @@ readonly locations: readonly ('device' | 'browser')[];
 - `root` は、ホストが `openDirectory` に `root` を渡したとき以外は、作品フォルダそのものです。
 - `OpenResult` に `'not-project'` が加わりました。結果を `'opened'` と `'cancelled'` だけで見分けていたホストは、これも扱ってください。
 
+## アクターの状態の文書
+
+アクターの状態（[`turbowarp-plus-editor-actor-state`](https://github.com/kubohiroya/turbowarp-plus-editor-actor-state)）の文書は、作品フォルダの `actor-states/<名前>.yml` に1文書1ファイルで置きます（[sb3-toolchain の形式 v1](https://github.com/kubohiroya/sb3-toolchain/blob/main/docs/ja/source-format-v1.md)）。`project.source.json` の `extensionStorage.twplusactorstate.files` には、参照 `directory:actor-states` だけを書きます。
+
+- **開くとき：** `actor-states/` のファイルをパスの順に読み、作品の保存領域に戻して VM に読み込みます。参照がないのに `actor-states/` にファイルがある作品フォルダや、拡張機能が使えない名前のファイルや UTF-8 でないファイルがある作品フォルダは開きません。
+- **保存するとき：** VM にある文書を `actor-states/` のファイルに書き、変わった文書だけを書きます。作品からなくなった文書のファイルは消します。最初の文書を保存するときに `actor-states/` を作り、`project.source.json` に参照を書きます。
+- **外部で変わったとき：** フォルダの外で `actor-states/` のファイルが変わったり、増えたり減ったりしたときは、構造の変更として **作品全体を再読み込み** を待ちます。外部で変わったファイルを保存で上書きすることはありません。
+
 ## ブロックパレットの設定
 
 TurboWarp Plus Editor は、ブロックパレットの設定を画面状態（`.tw-plus/workspace.json`）に保存するようになりました。この節の形式 2 の読み書きは、それ以前に作られた作品フォルダのために残しています。

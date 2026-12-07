@@ -18,7 +18,7 @@ const reference = (name, data) => ({name, assetId: md5(data), md5ext: `${md5(dat
 const red = svg('red'), blue = svg('blue'), green = svg('green');
 
 // An in-memory folder with the File System Access calls the session uses.
-function folder(project, assets, {embedded = {formatVersion: 1, extensions: []}, scripts = [], palette, manifest = {}} = {}) {
+function folder(project, assets, {embedded = {formatVersion: 1, extensions: []}, scripts = [], palette, manifest = {}, states} = {}) {
     let clock = 1_000;
     const entry = data => ({data, lastModified: clock++});
     const root = new Map([
@@ -32,6 +32,8 @@ function folder(project, assets, {embedded = {formatVersion: 1, extensions: []},
     if (palette) root.set('block-palette.json', entry(bytes(stringify(palette))));
     const assetFiles = new Map(assets.map(([name, data]) => [name, entry(data)]));
     const extensionFiles = new Map(scripts.map(([name, data]) => [name, entry(data)]));
+    // actor-states/ exists only when the folder has documents or a save creates it.
+    let stateFiles = states ? new Map(states.map(([name, data]) => [name, entry(data)])) : null;
     const log = [];
     const failures = new Set();
     const directory = (files, prefix) => ({
@@ -67,14 +69,23 @@ function folder(project, assets, {embedded = {formatVersion: 1, extensions: []},
             log.push(`remove ${prefix}${name}`);
         },
         values: () => [...files.keys()].map(name => ({kind: 'file', name}))[Symbol.iterator](),
-        async getDirectoryHandle(name) {
+        async getDirectoryHandle(name, options = {}) {
             if (name === 'assets') return directory(assetFiles, 'assets/');
             if (name === 'extensions') return directory(extensionFiles, 'extensions/');
+            if (name === 'actor-states' && prefix === '') {
+                if (!stateFiles && options.create) stateFiles = new Map();
+                if (stateFiles) return directory(stateFiles, 'actor-states/');
+            }
             throw new DOMException('missing', 'NotFoundError');
         }
     });
     const text = name => new TextDecoder().decode(root.get(name).data);
     return {directory: {...directory(root, ''), name: 'Folder'}, root, assetFiles, extensionFiles, log, failures,
+        states: () => stateFiles && new Map([...stateFiles].map(([name, file]) => [name, new TextDecoder().decode(file.data)])),
+        setState(name, text) {
+            stateFiles ??= new Map();
+            stateFiles.set(name, entry(bytes(text)));
+        },
         project: () => JSON.parse(text('project.source.json')), manifest: () => JSON.parse(text('sb3-source.json')),
         palette: () => root.has('block-palette.json') ? JSON.parse(text('block-palette.json')) : null,
         embedded: () => JSON.parse(text('embedded-extensions.json'))};
@@ -477,3 +488,89 @@ test('refuses folders whose format or palette settings do not agree', async t =>
         await assert.rejects(app.mounted.openDirectory(disk.directory, () => true), {code: 'unsupported'}, label);
     }
 });
+
+const stateStorage = files => ({twplusactorstate: {files}});
+const start = 'kind: actor-state\nversion: 1\nx: 70\n"y": 80\n';
+const pose = 'kind: actor-state\nversion: 1\ncostume: cat\n';
+
+test('opens actor state files as documents in the project, and saves edits back to the files', async t => {
+    const project = {...initialProject(), extensions: ['twplusactorstate'],
+        extensionStorage: stateStorage('directory:actor-states')};
+    const disk = folder(project, [[`${md5(red)}.svg`, red], [`${md5(blue)}.svg`, blue]],
+        {states: [['start.yml', bytes(start)], ['pose.yml', bytes(pose)]]});
+    const app = editor(project, new Map());
+    t.after(() => app.mounted.dispose());
+    assert.equal(await app.mounted.openDirectory(disk.directory, () => true), 'opened');
+    assert.deepEqual(app.snapshot().extensionStorage, stateStorage({'actor-states/pose.yml': pose, 'actor-states/start.yml': start}),
+        'the VM gets the texts, in path order');
+
+    // The extension overwrites one document and adds another; the project file keeps its reference.
+    const moved = start.replace('x: 70', 'x: -5');
+    app.editProject(state => {
+        state.extensionStorage = stateStorage({'actor-states/new.yml': pose, 'actor-states/pose.yml': pose,
+            'actor-states/start.yml': moved});
+    });
+    let current;
+    t.after(followProjectFolder(app.vm, folder => {current = folder;}));
+    assert.deepEqual([...current.unsavedPaths()].sort(), ['actor-states/new.yml', 'actor-states/start.yml']);
+    assert.equal(await app.save(), 'Project folder saved.');
+    assert.deepEqual(disk.log, ['write actor-states/start.yml', 'write actor-states/new.yml']);
+    assert.deepEqual(disk.states(), new Map([['start.yml', moved], ['pose.yml', pose], ['new.yml', pose]]));
+    assert.deepEqual(disk.project().extensionStorage, stateStorage('directory:actor-states'));
+
+    // A document the project no longer has is removed from the folder.
+    disk.log.length = 0;
+    app.editProject(state => {delete state.extensionStorage.twplusactorstate.files['actor-states/pose.yml'];});
+    assert.equal(await app.save(), 'Project folder saved.');
+    assert.deepEqual(disk.log, ['remove actor-states/pose.yml']);
+    assert.deepEqual([...disk.states().keys()], ['start.yml', 'new.yml']);
+});
+
+test('the first document of a project creates actor-states/ and the reference', async t => {
+    const {disk, app} = await setup(t);
+    app.editProject(state => {
+        state.extensions = ['twplusactorstate'];
+        state.extensionStorage = stateStorage({'actor-states/start.yml': start});
+    });
+    assert.equal(await app.save(), 'Project folder saved.');
+    assert.deepEqual(disk.log, ['write actor-states/start.yml', 'write project.source.json']);
+    assert.deepEqual(disk.states(), new Map([['start.yml', start]]));
+    assert.deepEqual(disk.project().extensionStorage, stateStorage('directory:actor-states'));
+
+    // The folder builds with the toolchain into the same storage the VM had.
+    const working = await mkdtemp(join(tmpdir(), 'tw-project-states-'));
+    t.after(() => rm(working, {recursive: true, force: true}));
+    const source = join(working, 'source');
+    await mkdir(join(source, 'assets'), {recursive: true});
+    await mkdir(join(source, 'actor-states'), {recursive: true});
+    for (const [prefix, files] of [['', disk.root], ['assets', disk.assetFiles]]) {
+        await Promise.all([...files].map(([name, entry]) => writeFile(join(source, prefix, name), entry.data)));
+    }
+    await writeFile(join(source, 'actor-states', 'start.yml'), start);
+    const archive = join(working, 'states.sb3');
+    execFileSync(process.execPath, [cli, 'build', source, '--output', archive]);
+    const imported = join(working, 'imported');
+    execFileSync(process.execPath, [cli, 'import', archive, '--output', imported, '--yes']);
+    assert.equal(await readFile(join(imported, 'actor-states', 'start.yml'), 'utf8'), start);
+});
+
+test('a document edited or added outside the Editor needs a reload, and a broken one is refused', async t => {
+    const project = {...initialProject(), extensions: ['twplusactorstate'],
+        extensionStorage: stateStorage('directory:actor-states')};
+    const disk = folder(project, [[`${md5(red)}.svg`, red], [`${md5(blue)}.svg`, blue]], {states: [['start.yml', bytes(start)]]});
+    const app = editor(project, new Map());
+    t.after(() => app.mounted.dispose());
+    assert.equal(await app.mounted.openDirectory(disk.directory, () => true), 'opened');
+    disk.setState('start.yml', pose);
+    // Saving over a document changed on disk is a conflict, not a silent overwrite.
+    app.editProject(state => {state.extensionStorage = stateStorage({'actor-states/start.yml': moved()});});
+    assert.match(await app.save(), /^The project folder changed outside the editor/u);
+    assert.equal(disk.states().get('start.yml'), pose);
+
+    // A folder whose actor-states/ holds a file the extension cannot name does not open.
+    const broken = folder(project, [[`${md5(red)}.svg`, red], [`${md5(blue)}.svg`, blue]], {states: [['.hidden.yml', bytes(start)]]});
+    const other = editor(project, new Map());
+    t.after(() => other.mounted.dispose());
+    assert.notEqual(await other.mounted.openDirectory(broken.directory, () => true).catch(error => error), 'opened');
+});
+const moved = () => start.replace('x: 70', 'x: 1');
