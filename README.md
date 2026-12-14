@@ -77,6 +77,15 @@ A host that had its own helpers replaces them like this:
 | `{browser, device}` from the host's own checks | `locations.includes('browser')`, `locations.includes('device')` |
 | `browserProjects.find(root)` and `rename` after the title changes | `renameCurrentBrowserFolder(title)`; `false` means the folder keeps its name |
 
+### Snapshot workflows
+
+`createFolderSnapshotWorkflows({folder, view, locale, unpackProject, flushEdits, confirm})` from `@kubohiroya/turbowarp-plus-editor-project-folder/snapshot-workflows` bundles the steps a host runs to turn the open project into a project folder: `folder` is what `mountProjectFolder` returned, `view` the window (its `showDirectoryPicker` is used when present), and `unpackProject(sb3Bytes)` the host's unpacker (sb3-toolchain), which returns `{files, warnings}`. It returns `{unpackProject, createFolder, copyFolder, folderLocation, locations, pickEmptyFolder}`.
+
+- `unpackProject(serialize, current)` serializes the project, unpacks it, and asks once, with the paths as `details`, before leaving out files that cannot be unpacked. It throws an `AbortError` if the user declines or `current()` turns false.
+- `createFolder(serialize, current, title?, destination?)` is `createFromSnapshot` on the unpacked files and resolves with whether the folder opened.
+- `copyFolder(serialize, current, title?)` is Save a Copy: `copyToFolder` into a new browser folder, or into a folder chosen with the picker (`id: 'turbowarp-plus-project-folder'`). It resolves `false` when cancelled.
+- `folderLocation` is `'browser'` when the browser has storage but no picker, otherwise `'device'`; `locations` says whether each destination is available; `pickEmptyFolder(locale)` is `folder.pickEmptyFolder`, present only where device folders are. Without `unpackProject`, `createFolder` and `copyFolder` are `undefined`.
+
 ## Breaking change after 0.17.0: the project is at the folder's root
 
 0.16.0 opened the `project` folder of a chosen folder that had no project of its own, as in a repository made by Project Starter. That fallback is removed: one Git repository holds one project, at its root.
@@ -113,7 +122,30 @@ The `./explorer` entry (`@kubohiroya/turbowarp-plus-editor-project-folder/explor
 - Each row has an icon drawn in the text color: an open or closed folder, project data (`project.source.json`, `sb3-source.json`), JSON, image, sound, code (`.js`, `.mjs`, `.ts`), text (`.md`, `.txt`) or another file. Images (`.svg`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.bmp`, `.webp`) show a thumbnail once their row is on screen; files over 2 MiB, and images that cannot be read, keep the icon. Thumbnails are decorative `<img>` elements from object URLs, which are revoked when the row goes away.
 - `describeProjectFolder(project, locale, {manifest, folder})` builds `descriptions`: what `project.source.json`, `sb3-source.json` and `embedded-extensions.json` (and `block-palette.json` in format 2) are, and which costumes, backdrops and sounds use each asset file. `manifest` supplies `assetsDirectory`; `folder` is the project folder's path under the tree's root.
 
-The explorer only reads. It does not create, delete or rename files, and has no type-ahead search.
+- `renderProjectFolderExplorer` also accepts these props. Without `mutate`, `git` and `openFile`, the bare `ProjectFolderExplorer` only reads.
+  - `query`: a search by file name or relative path, case-insensitive. While it is non-empty, the matching files replace the tree in a list headed "Matching files" ("No matching files." when there are none). `explorerSearchLabel(locale)` gives the placeholder for the search box that the host draws.
+  - `openFile(request)`: called when a file is opened with Enter, Space or a click, with a `FilePreviewRequest` (`reference`, `filename`, `title`, `transient: true`, `mount(element, close, onSaveAvailable)`) for the host to show as a tab. Return `false` when the layout has no file tabs; the panel then says "File tabs are unavailable in this editor layout." The tab shows images (`apng`, `avif`, `bmp`, `gif`, `ico`, `jpg`, `jpeg`, `png`, `svg`, `webp`), audio (`aac`, `aif`, `aiff`, `flac`, `m4a`, `mp3`, `oga`, `ogg`, `opus`, `wav`) and video (`m4v`, `mov`, `mp4`, `ogv`, `webm`) in the browser's own viewer and players, and any other UTF-8 text file in the editor described in [Editing files](#editing-files). Anything else says "This file cannot be previewed."
+  - `fileStatuses(directory, update)`: reports `{change, staged, revision}` for each path. A staged file is bold; `revision` (`committed`, `pushed` or `merged`) colors the name blue, purple or green. `followFileEdits(directory, update)` reports the paths with unsaved text edits in open file tabs, which get a ` *` after the name.
+  - `readBaseline(directory, path, limit)`: reads the file as it is in the latest commit, for the diff view of the text editor. It resolves with `null` when the host has no Git repository for the file.
+  - `git` (`{change('stage' | 'unstage', entry, isCurrent), refresh()}`, followed with `FollowExplorerGit`): adds **Stage in Git** and **Unstage in Git** to a row's menu.
+- Changing files. The explorer that `renderProjectFolderExplorer` draws can write to the folder through the open project folder session (`mutate`); it refuses while the session is saving or has changed folder, and asks for write permission first.
+  - Right-click a row, or press the Menu key or Shift + F10 on it, for the menu: **Create New Folder** (on a folder), **Rename…** and **Delete…** (which asks first; a folder goes with its contents), and the Git items above.
+  - Drag a row onto a folder to move it. Folders the row cannot go into, such as its own subfolders, are dimmed.
+  - Drop files or folders from the OS onto a folder row, or onto the tree's empty area for the project folder itself, to copy them in. Dropping on a file row copies into its folder.
+  - A name must not be empty, `.` or `..`, contain `/` or `\`, or be `.git` or `.tw-plus`; an existing name is never overwritten. A move or a folder copy is verified against the source before the original is removed; if the original cannot be removed, the copy stays and the panel says so.
+
+## Editing files
+
+A text file of the project folder opens in an existing work tab and is edited there (Editor [#532](https://github.com/kubohiroya/turbowarp-plus-editor/issues/532), [#673](https://github.com/kubohiroya/turbowarp-plus-editor/issues/673)). The tab is named after the file. **Normal view** and **Diff view** are a capsule switch that shows the current choice (the arrow keys also switch). **Save file** and **Edit in VSCode** carry icons and float at the top right. Save is enabled only while this tab's file has unsaved changes (Ctrl/Cmd + S does the same). Unsaved notices and errors appear at the bottom left without shrinking the editor, and a successful save shows "Saved." for four seconds.
+
+- Files are UTF-8 text up to 4 MiB with no control characters; a larger file says "This text file is too large to open (4 MiB limit)". Syntax is highlighted by extension: `js` `mjs` `cjs` `jsx` `ts` `mts` `cts` `tsx`, `json` `jsonc`, `yaml` `yml`, `md` `markdown`, `html` `htm`, `css`, `xml`, `py`, `sh` `bash`.
+- **Diff view** compares the file with its latest commit, as a split view with **Changes only** or **Full file**, and **Reload latest commit**. It needs the host's `readBaseline`; it says why when there is no Git repository, no commit yet, or the file is not in the commit, and notes when only line endings or the UTF-8 BOM differ.
+- A save refuses to overwrite a file that changed outside the tab; the edits stay in the tab, and reopening the file loads the current version. Closing the tab, or leaving the page, asks about unsaved edits.
+- **Edit in VSCode** is available when the Editor is opened from the local companion (see the document editor's companion host). The tab's content goes to the companion as a working copy, so it works the same on a real folder and on OPFS. While VSCode has it, this tab's views, minimap and buttons are disabled. After saving in VSCode, **Finish and import edits** brings the result into the tab (it asks first if the tab changed too), and **Save file** writes it to the folder; **Finish without importing** keeps the tab as it was. JSON and YAML work with the existing companion; other text needs a companion whose `config.formats` includes `text`. Without the companion the button is disabled.
+- The OPFS support applies to the storage of the Editor opened from the companion's URL. It does not share the OPFS of the usual distribution site, and an Editor opened from that site cannot use external editing.
+- A minimap at the bottom right shows the whole file and the visible range. Click or drag to move; with focus, the arrow keys, Page Up/Page Down and Home/End scroll. It follows edits, scrolling, resizing and showing the tab again, and is hidden in the diff view.
+
+`node --test test/text-file.browser.js` runs the headless checks. For the integration check with the real companion and OPFS, set `TWPF_COMPANION_HOST` to the absolute path of the document editor's `node/host.ts` and run the same command; it replaces the VSCode launch, shows no OS window, and checks reading and writing JSON and Markdown working copies, locking the tab, importing and saving to OPFS.
 
 ## External changes
 
