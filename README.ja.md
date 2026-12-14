@@ -77,6 +77,15 @@ readonly locations: readonly ('device' | 'browser')[];
 | ホストが自分で調べた `{browser, device}` | `locations.includes('browser')`、`locations.includes('device')` |
 | 作品名の変更後の `browserProjects.find(root)` と `rename` | `renameCurrentBrowserFolder(title)`。`false` ならフォルダ名は変わりません |
 
+### 作品フォルダのスナップショット操作（詳細）
+
+`@kubohiroya/turbowarp-plus-editor-project-folder/snapshot-workflows` の `createFolderSnapshotWorkflows({folder, view, locale, unpackProject, flushEdits, confirm})` は、開いている作品を作品フォルダにするホストの手順をまとめます。`folder` は `mountProjectFolder` の戻り値、`view` はウィンドウ（`showDirectoryPicker` があれば使います）、`unpackProject(sb3のバイト列)` はホストの展開関数（sb3-toolchain）で `{files, warnings}` を返します。戻り値は `{unpackProject, createFolder, copyFolder, folderLocation, locations, pickEmptyFolder}` です。
+
+- `unpackProject(serialize, current)`: 作品を書き出して展開し、展開できずに除くファイルがあれば、そのパスを `details` にして一度だけ確認します。断られたとき、または `current()` が false になったときは `AbortError` を投げます。
+- `createFolder(serialize, current, title?, destination?)`: 展開したファイルで `createFromSnapshot` を行い、フォルダが開いたかを返します。
+- `copyFolder(serialize, current, title?)`: 「写しを保存」です。ブラウザー内の新しいフォルダ、またはフォルダ選択（`id: 'turbowarp-plus-project-folder'`）で選んだフォルダへ `copyToFolder` します。取り消されると `false` です。
+- `folderLocation`: ブラウザーに保存領域はあるがフォルダ選択がないときは `'browser'`、それ以外は `'device'`。`locations` は各保存先が使えるか。`pickEmptyFolder(locale)` は `folder.pickEmptyFolder` で、端末のフォルダを使えるときだけ存在します。`unpackProject` を渡さないと、`createFolder` と `copyFolder` は `undefined` です。
+
 ## 0.17.0 の後の互換性のない変更: 作品はフォルダのルートに置く
 
 0.16.0 では、選んだフォルダの直下に作品がないとき、その中の `project` フォルダの作品を開きました（Project Starter が作るリポジトリの形）。この切り替えはなくしました。一つの Git リポジトリには一つの作品を、そのルートに置きます。
@@ -121,11 +130,25 @@ TurboWarp Plus Editor は、ブロックパレットの設定を画面状態（`
 - 各行には文字色で描いたアイコンが付きます。開いた・閉じたフォルダ、作品データ（`project.source.json`・`sb3-source.json`）、JSON、画像、音、コード（`.js`・`.mjs`・`.ts`）、テキスト（`.md`・`.txt`）、その他のファイルです。画像（`.svg`・`.png`・`.jpg`・`.jpeg`・`.gif`・`.bmp`・`.webp`）は、行が画面に入るとサムネイルを表示します。2 MiB を超えるファイルと読み込めない画像はアイコンのままです。サムネイルは装飾用の `<img>` で、オブジェクト URL は行がなくなると解放します。
 - `describeProjectFolder(project, locale, {manifest, folder})` は `descriptions` を作ります。`project.source.json`・`sb3-source.json`・`embedded-extensions.json`（形式 2 では `block-palette.json` も）の説明と、各アセットのファイルを使うコスチューム・背景・音を返します。`manifest` から `assetsDirectory` を読みます。`folder` はツリーのルートから見た作品フォルダのパスです。
 
-読み取り専用です。ファイルの作成・削除・名前の変更はできません。文字入力による検索もありません。
+- `renderProjectFolderExplorer` は次の props も受け取ります。`mutate`・`git`・`openFile` を渡さない `ProjectFolderExplorer` 単体は読み取り専用です。
+  - `query`: ファイル名または相対パスの検索です（大文字小文字は区別しません）。空でない間は、該当するファイルがツリーの代わりに「検索結果」の見出しの一覧に出ます（なければ「該当するファイルはありません。」）。`explorerSearchLabel(locale)` は、ホストが描く検索欄のプレースホルダーの文言を返します。
+  - `openFile(request)`: ファイルを Enter・Space・クリックで開いたときに、タブとして出すための `FilePreviewRequest`（`reference`・`filename`・`title`・`transient: true`・`mount(element, close, onSaveAvailable)`）を渡して呼びます。レイアウトにファイルのタブがないときは `false` を返すと、パネルに「このエディターのレイアウトではファイルをタブで開けません。」と出ます。タブでは、画像（`apng`・`avif`・`bmp`・`gif`・`ico`・`jpg`・`jpeg`・`png`・`svg`・`webp`）、音（`aac`・`aif`・`aiff`・`flac`・`m4a`・`mp3`・`oga`・`ogg`・`opus`・`wav`）、動画（`m4v`・`mov`・`mp4`・`ogv`・`webm`）をブラウザー標準の表示・プレーヤーで開き、UTF-8 のテキストは[ファイルの編集](#ファイルの編集)のエディターで開きます。それ以外は「このファイルはプレビューできません。」と出ます。
+  - `fileStatuses(directory, update)`: パスごとに `{change, staged, revision}` を伝えます。ステージ済みのファイルは太字、`revision`（`committed`・`pushed`・`merged`）は名前を青・紫・緑にします。`followFileEdits(directory, update)` は、開いているファイルのタブに未保存の編集があるパスを伝え、その名前の後ろに ` *` を付けます。
+  - `readBaseline(directory, path, limit)`: テキストエディターの差分表示のために、最新コミットのファイルの内容を読みます。ホストがそのファイルの Git リポジトリを持たないときは `null` を返します。
+  - `git`（`{change('stage' | 'unstage', entry, isCurrent), refresh()}`。`FollowExplorerGit` で追います）: 行のメニューに **次のコミットに含める**（Git に追加）と **次のコミットから外す** を加えます。
+- ファイルの変更。`renderProjectFolderExplorer` が描くツリーは、開いている作品フォルダのセッション（`mutate`）を通してフォルダへ書き込めます。保存中やフォルダが替わった後は拒み、書き込む前に書き込みの許可を求めます。
+  - 行を右クリックするか、行でメニューキーまたは Shift + F10 を押すとメニューが開きます。**新規フォルダを作成**（フォルダの行）、**名前を変更…**、**削除…**（先に確認します。フォルダは中身ごと消えます）と、上の Git の項目です。
+  - 行をフォルダへドラッグすると移動します。自分のサブフォルダなど入れられないフォルダは薄く表示します。
+  - OS からファイルやフォルダをフォルダの行へドロップすると、その中へコピーします。ツリーの空いた所へは作品フォルダ自身へ、ファイルの行へはそのファイルのあるフォルダへコピーします。
+  - 名前は、空・`.`・`..`・`/` や `\` を含むもの・`.git`・`.tw-plus` を使えません。同じ名前のものは上書きしません。移動やフォルダのコピーは、元を消す前に元と照合し、元を消せなかったときはコピーを残してパネルに伝えます。
 
 ## ファイルの編集
 
 作品フォルダのテキストファイルは既存の作業タブで開き、その場で直接編集できます（[Editor #532](https://github.com/kubohiroya/turbowarp-plus-editor/issues/532)、[表示と外部編集の改善 #673](https://github.com/kubohiroya/turbowarp-plus-editor/issues/673)）。ファイル名はタブに表示し、本文上の重複するファイル名の行は表示しません。「通常表示／差分表示」は、選択中の状態が分かるカプセル型の切り替えです。矢印キーでも切り替えられます。「ファイルを保存」「VSCodeで編集」にはアイコンを付け、切り替えとともに右上に重ねて表示します。保存は、このタブのファイルに未保存の変更がある場合だけ有効です。未保存の通知・エラーは左下に表示し、編集領域の高さを減らしません。保存が成功すると「保存しました」のスナックバーを4秒間表示します。
+
+- ファイルは、制御文字を含まない 4 MiB までの UTF-8 テキストです。大きいファイルは「このテキストファイルは開けるサイズの上限（4 MiB）を超えています。」と出ます。拡張子で構文を色分けします: `js`・`mjs`・`cjs`・`jsx`・`ts`・`mts`・`cts`・`tsx`、`json`・`jsonc`、`yaml`・`yml`、`md`・`markdown`、`html`・`htm`、`css`、`xml`、`py`、`sh`・`bash`。
+- **差分表示**は最新コミットとの比較で、左右に並べ、**変更箇所のみ**・**全体**を切り替え、**最新コミットを読み直す**こともできます。ホストの `readBaseline` が必要で、Git リポジトリがないとき・まだコミットがないとき・最新コミットにそのファイルがないときは、その理由を表示します。改行コードや UTF-8 BOM だけが違うときもそう伝えます。
+- 保存は Ctrl/Cmd + S でもできます。タブの外でファイルが変わっていると上書きを拒み、編集内容はタブに残ります。開き直すと現在の内容を読みます。未保存の編集があるタブを閉じるとき、ページを離れるときは確認します。
 
 ローカル連携から Editor を開くと、既存の文書エディターの補助プロセスを利用して「VSCodeで編集」を使えます。編集中の内容を作業コピーとして渡すため、実フォルダと OPFS のどちらでも同じ操作になります。外部編集中はこのタブの通常表示・差分表示・ミニマップ・すべての操作ボタンを無効にします。VSCode で保存した後、覆い表示の「終了して取り込む」で編集結果をタブに取り込み、「ファイルを保存」で元の保存先へ書き込みます。「取り込まずに終了」では外部編集の開始前のタブの内容を保持します。作業コピーは補助プロセスに保持されます。ローカル連携がない環境では外部編集ボタンは無効です。JSON・YAML は既存の補助プロセスで利用でき、それ以外のテキストには `config.formats` に `text` を返す版が必要です。
 
