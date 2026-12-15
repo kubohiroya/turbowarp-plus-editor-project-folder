@@ -36,6 +36,7 @@ function folder(project, assets, {embedded = {formatVersion: 1, extensions: []},
     let stateFiles = states ? new Map(states.map(([name, data]) => [name, entry(data)])) : null;
     const log = [];
     const failures = new Set();
+    const aborts = new Set();
     const directory = (files, prefix) => ({
         kind: 'directory',
         async getFileHandle(name, options = {}) {
@@ -60,6 +61,7 @@ function folder(project, assets, {embedded = {formatVersion: 1, extensions: []},
                         async close() {
                             files.delete(swap);
                             if (failures.has(prefix + name)) throw new DOMException('failed', 'InvalidStateError');
+                            if (aborts.has(prefix + name)) throw new DOMException('stopped', 'AbortError');
                             files.set(name, entry(pending));
                             log.push(`write ${prefix}${name}`);
                         },
@@ -84,7 +86,7 @@ function folder(project, assets, {embedded = {formatVersion: 1, extensions: []},
         }
     });
     const text = name => new TextDecoder().decode(root.get(name).data);
-    return {directory: {...directory(root, ''), name: 'Folder'}, root, assetFiles, extensionFiles, log, failures,
+    return {directory: {...directory(root, ''), name: 'Folder'}, root, assetFiles, extensionFiles, log, failures, aborts,
         states: () => stateFiles && new Map([...stateFiles].map(([name, file]) => [name, new TextDecoder().decode(file.data)])),
         setState(name, text) {
             stateFiles ??= new Map();
@@ -578,3 +580,12 @@ test('a document edited or added outside the Editor needs a reload, and a broken
     assert.notEqual(await other.mounted.openDirectory(broken.directory, () => true).catch(error => error), 'opened');
 });
 const moved = () => start.replace('x: 70', 'x: 1');
+
+test('a save the user stopped (AbortError) shows no failure message', async t => {
+    const {disk, app} = await setup(t);
+    app.edit(targets => {targets[1].costumes.push(reference('cat2', green));});
+    disk.aborts.add('project.source.json');
+    assert.equal(await app.save(), '');
+    disk.aborts.clear();
+    assert.equal(await app.save(), 'Project folder saved.');
+});

@@ -249,6 +249,8 @@ export function mountProjectFolder({vm, document, host, locale = 'en', autoReloa
     };
     const messageFor = (locale: string) => locale.startsWith('ja') ? messages.ja : messages.en;
     const fail = (locale: string, error: unknown) => {
+        // A save the user chose to stop ("Don't save" in the save conflict dialog) is no failure: nothing to tell.
+        if ((error as {name?: unknown} | null)?.name === 'AbortError') return;
         const message = messageFor(locale);
         const detail = error instanceof FolderError && error.message !== error.code ? ` (${error.message})` : '';
         report((error instanceof FolderError ? message[error.code] : message.failed) + detail);
