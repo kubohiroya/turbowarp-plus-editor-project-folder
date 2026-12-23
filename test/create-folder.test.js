@@ -255,18 +255,11 @@ test('unsupported Plus references fail before loading and roll back snapshot cre
 });
 
 for (const omitManifest of [false, true]) {
-    test(`pinned Plus references follow toolchain support and survive edits (VM omits manifest: ${omitManifest})`, async t => {
+    test(`pinned Plus references survive edits (VM omits manifest: ${omitManifest})`, async t => {
         const {validateSourceFiles} = await import('@kubohiroya/sb3-toolchain/browser');
         const files = withProject(plusProject);
         const directory = memoryDirectory('pinned');
-        try {
-            validateSourceFiles(files);
-        } catch (error) {
-            // The locked toolchain still rejects all Plus manifests before sb3-toolchain #149.
-            assert.equal(error.code, 'unsupported-project');
-            await assert.rejects(createProjectFolder({directory, files, storage: {}}), {code: 'unsupported'});
-            return;
-        }
+        validateSourceFiles(files);
         const stage = {};
         let state;
         const vm = {
