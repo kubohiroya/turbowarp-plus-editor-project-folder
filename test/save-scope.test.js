@@ -125,3 +125,23 @@ test('preserves URLs that the VM omitted when a serialized extension is added or
     assert.deepEqual(plain(added).extensionURLs, {...source.extensionURLs, ...after.extensionURLs});
     assert.deepEqual(plain(projectChanges(added, after, before)).extensionURLs, source.extensionURLs);
 });
+
+test('VM defaults cannot mask a changed reference or project URI, even across identical snapshots', () => {
+    const entry = {id: 'demo', execution: 'unsandboxed', sha256: 'ab'.repeat(32),
+        source: {type: 'remote-cacheable', url: 'https://cdn.jsdelivr.net/npm/@example/demo@1.2.3/dist/runtime.js'}};
+    const source = {...folderProject(), extensions: ['demo'], turboWarpPlus: {schemaVersion: 1, extensions: [entry]}};
+    const uri = 'https://kubohiroya.github.io/turbowarp-plus-projects/72/72a3/01a2a0f9-4541-772e-aa09-23034f9072a3.sb3';
+    const vm = {...editorProject(), extensions: ['demo'], turboWarpPlus: {schemaVersion: 1, uri,
+        extensions: [{...entry, capabilities: [], dependencies: []}]}};
+    assert.equal(projectChanges(source, vm, vm), null);
+    for (const patch of [{capabilities: ['network']}, {dependencies: ['other']}, {sha256: 'cd'.repeat(32)},
+        {execution: 'sandboxed'}, {source: {...entry.source, url: entry.source.url + '?other'}}]) {
+        const altered = clone(vm);
+        Object.assign(altered.turboWarpPlus.extensions[0], patch);
+        assert.throws(() => projectChanges(source, altered, altered), /Plus extension references/);
+    }
+    const other = clone(vm);
+    other.turboWarpPlus.uri = uri.replace('01a2', '02a2');
+    assert.throws(() => projectChanges(source, vm, other), /Plus extension references/);
+    assert.throws(() => projectChanges(vm, other, other), /Plus extension references/);
+});
