@@ -119,7 +119,7 @@ TurboWarp Plus Editor は、ブロックパレットの設定を画面状態（`
 
 ## 拡張機能
 
-埋め込み拡張の参照は、フォルダを開く際に `extensions/<id>.js` の内容とマニフェストから data URL に復元します。URL で指定されたカスタム拡張も、Editor の既存の許可画面を経て読み込みます。 `turboWarpPlus` のマニフェストとカスタムフォントを含む作品フォルダは対象外です。 [Editor #496](https://github.com/kubohiroya/turbowarp-plus-editor/issues/496)
+埋め込み拡張の参照は、フォルダを開く際に `extensions/<id>.js` の内容とマニフェストから data URL に復元します。URL で指定されたカスタム拡張も、Editor の既存の許可画面を経て読み込みます。 `turboWarpPlus` 宣言はビルドに組み込んだ sb3-toolchain の `validateSourceFiles` が受理する場合だけ保持します。従来版 0.35.3 では引き続き拒否されます。[sb3-toolchain #149](https://github.com/kubohiroya/sb3-toolchain/pull/149) を含む版での対応範囲は、版と SHA-256 を固定した jsDelivr npm の `remote-cacheable` 参照です。通常の保存では宣言・拡張 ID・URL を変更できません。外部での変更はフォルダを開き直して検査します。実行時の権限確認と取得したコードのハッシュ検査は別途必要です。 [Editor #496](https://github.com/kubohiroya/turbowarp-plus-editor/issues/496)
 
 保存時は変更のあったスクリプト、拡張のマニフェスト、作品データの順に書き、参照がなくなったファイルを最後に削除します。変更のないスクリプトと拡張のマニフェストはバイト列を保ちます。差し替えで `source` と対応する API マニフェストを外した場合は、保存時に該当する ID を通知します。2 件未満になったバンドル設定は削除します。module バンドルは管理対象の npm モジュールを必要とするため、差し替えで `source` を失った拡張も設定から外れます。
 

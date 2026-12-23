@@ -233,3 +233,71 @@ test('creating from an SB3 unpacked by sb3-toolchain opens with its screen state
     assert.equal(await folder.createFromSnapshot({prepareFiles: async () => files}), 'opened');
     assert.equal(prepared, screenState);
 });
+
+const reference = {
+    id: 'exampleExtension', execution: 'unsandboxed', sha256: 'ab'.repeat(32),
+    source: {type: 'remote-cacheable', url: 'https://cdn.jsdelivr.net/npm/@example/demo@1.2.3/dist/runtime.js'}
+};
+const plusProject = {...project, extensions: [reference.id], extensionURLs: {},
+    turboWarpPlus: {schemaVersion: 1, extensions: [reference]}};
+const withProject = value => new Map([...seed, ['project.source.json', bytes(value)]]);
+
+test('unsupported Plus references fail before loading and roll back snapshot creation', async () => {
+    for (const value of [
+        {...plusProject, turboWarpPlus: {schemaVersion: 1, extensions: [{...reference, sha256: 'broken'}]}},
+        {...plusProject, extensionURLs: {[reference.id]: reference.source.url}},
+        {...plusProject, extensions: ['other']}
+    ]) {
+        const directory = memoryDirectory('rejected');
+        await assert.rejects(createProjectFolder({directory, files: withProject(value), storage: {}}), {code: 'unsupported'});
+        assert.equal(directory.children.size, 0);
+    }
+});
+
+for (const omitManifest of [false, true]) {
+    test(`pinned Plus references follow toolchain support and survive edits (VM omits manifest: ${omitManifest})`, async t => {
+        const {validateSourceFiles} = await import('@kubohiroya/sb3-toolchain/browser');
+        const files = withProject(plusProject);
+        const directory = memoryDirectory('pinned');
+        try {
+            validateSourceFiles(files);
+        } catch (error) {
+            // The locked toolchain still rejects all Plus manifests before sb3-toolchain #149.
+            assert.equal(error.code, 'unsupported-project');
+            await assert.rejects(createProjectFolder({directory, files, storage: {}}), {code: 'unsupported'});
+            return;
+        }
+        const stage = {};
+        let state;
+        const vm = {
+            runtime: {storage: {addHelper() {}}, getTargetForStage: () => stage, on() {}, off() {}},
+            on() {}, off() {}, quit() {}, toJSON: () => JSON.stringify(state),
+            async loadProject(text) {
+                state = JSON.parse(text);
+                assert.deepEqual(state.turboWarpPlus, plusProject.turboWarpPlus);
+                if (omitManifest) delete state.turboWarpPlus;
+            }
+        };
+        const document = {
+            defaultView: {showDirectoryPicker: async () => directory, clearTimeout() {}},
+            body: {append() {}}, createElement: () => ({dataset: {}, style: {}, setAttribute() {}, remove() {}})
+        };
+        const folder = mountProjectFolder({vm, document, host: {
+            isProjectDirty: () => false, beforeLoad() {}, onOpened() {}, onSaved() {}
+        }});
+        t.after(() => folder.dispose());
+        assert.equal(await folder.createFromSnapshot({prepareFiles: async () => files}), 'opened');
+        state.targets[0].volume = 42;
+        assert.equal((await folder.save()).status, 'saved');
+        const saved = await readText(directory, 'project.source.json');
+        assert.deepEqual(JSON.parse(saved), {...plusProject, targets: [{...project.targets[0], volume: 42}]});
+        assert.equal(await folder.openDirectory(directory, () => true), 'opened');
+        const clean = structuredClone(state);
+        for (const patch of [{extensions: []}, {extensionURLs: {extra: 'https://example.invalid/script.js'}},
+            {turboWarpPlus: {schemaVersion: 1, extensions: [{...reference, sha256: 'cd'.repeat(32)}]}}]) {
+            state = {...clean, ...patch};
+            await assert.rejects(folder.save(), {code: 'unsupported'});
+            assert.equal(await readText(directory, 'project.source.json'), saved);
+        }
+    });
+}

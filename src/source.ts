@@ -1,6 +1,6 @@
 import {actorStateDirectory, applyBlockPaletteComments, blockPaletteFile, extractActorStates, extractBlockPalette,
     hasActorStateReference, resolveActorStates, resolveBlockPaletteReferences, serializeBlockPaletteDocument,
-    validateBlockPaletteDocument} from '@kubohiroya/sb3-toolchain/browser';
+    validateBlockPaletteDocument, validateSourceFiles} from '@kubohiroya/sb3-toolchain/browser';
 import type {BlockPaletteDocument} from '@kubohiroya/sb3-toolchain/browser';
 
 export type Json = null | boolean | number | string | Json[] | {[key: string]: Json};
@@ -382,7 +382,6 @@ export async function readFolder(directory: FileSystemDirectoryHandle, storage: 
         paletteDocument = palette(() => validateBlockPaletteDocument(readObject(decoder.decode(paletteBytes))));
     }
     palette(() => resolveBlockPaletteReferences(project as ToolchainProject, paletteDocument));
-    if (project.turboWarpPlus !== undefined) return unsupported('Plus extension manifests are not supported in project folders');
     const extensionManifest = validateExtensions(project, embedded);
     const references = projectAssets(project);
     const expected = new Set(['project.json', ...references.keys()]);
@@ -401,6 +400,19 @@ export async function readFolder(directory: FileSystemDirectoryHandle, storage: 
     const extensionBytes = new Map(await Promise.all(scripts.map(name => readEntry(extensions, name, 'extensions/'))));
     const stateBytes = new Map(await Promise.all([...await readNames(states)].sort()
         .map(name => readEntry(states, name, `${stateDirectory}/`))));
+    if (project.turboWarpPlus !== undefined) {
+        // Only the toolchain decides which Plus references the folder can represent.
+        // Pass the same bytes we are about to open, without resolving or approving any code.
+        const snapshot = new Map(files);
+        for (const [name, data] of bytes) snapshot.set(`assets/${name}`, data);
+        for (const [name, data] of extensionBytes) snapshot.set(`extensions/${name}`, data);
+        for (const [name, data] of stateBytes) snapshot.set(`${stateDirectory}/${name}`, data);
+        try {
+            validateSourceFiles(snapshot);
+        } catch (error) {
+            return unsupported(error instanceof Error ? error.message : String(error));
+        }
+    }
     const loaded = expandStates(expandPalette(project, paletteDocument), stateBytes);
     const loadText = extensionManifest.extensions.length ? JSON.stringify({...loaded, extensionURLs: {
         ...extensionURLs(project),
@@ -482,7 +494,10 @@ export async function readFolderUpdate(source: FolderSource, previous: FolderUpd
         }
         if (previous?.version === version && sameBytes(bytes, previous.bytes)) return previous;
         const updated = parseProject(new TextDecoder('utf-8', {fatal: true}).decode(bytes));
-        if (!equal(source.project.extensionURLs, updated.extensionURLs) || actorStateReferenceChanged(source.project, updated)) {
+        if (!equal(source.project.extensionURLs, updated.extensionURLs) ||
+            !equal(source.project.turboWarpPlus, updated.turboWarpPlus) ||
+            (source.project.turboWarpPlus !== undefined && !equal(source.project.extensions, updated.extensions)) ||
+            actorStateReferenceChanged(source.project, updated)) {
             return 'structure';
         }
         return {version, bytes, project: updated};
@@ -599,7 +614,14 @@ export function projectChanges(source: Project, before: Project, after: Project,
         return unsupported('The targets could not be identified');
     }
     projectAssets(after);
-    if (after.turboWarpPlus !== undefined) return unsupported('Plus extension manifests are not saved to a project folder');
+    // Keep the exact descriptor from the validated folder, even when the VM omits
+    // it from both snapshots. Changing a reference requires a new validated open.
+    if (!equal(before.turboWarpPlus, after.turboWarpPlus) ||
+        (after.turboWarpPlus !== undefined && !equal(source.turboWarpPlus, after.turboWarpPlus)) ||
+        (source.turboWarpPlus !== undefined && (!equal(before.extensions, after.extensions) ||
+            !equal(before.extensionURLs, after.extensionURLs)))) {
+        return unsupported('Plus extension references cannot be changed during a folder save');
+    }
     if (equal(before, after) && equal([...beforeIds], [...afterIds])) return null;
     const {targets: sourceTargets, ...sourceOther} = source;
     const {targets: beforeTargets, ...beforeOther} = before;
