@@ -254,8 +254,8 @@ test('unsupported Plus references fail before loading and roll back snapshot cre
     }
 });
 
-for (const omitManifest of [false, true]) {
-    test(`pinned Plus references survive edits (VM omits manifest: ${omitManifest})`, async t => {
+for (const mode of ['original', 'omitted', 'normalized']) {
+    test(`pinned Plus references survive edits (VM manifest: ${mode})`, async t => {
         const {validateSourceFiles} = await import('@kubohiroya/sb3-toolchain/browser');
         const files = withProject(plusProject);
         const directory = memoryDirectory('pinned');
@@ -268,7 +268,11 @@ for (const omitManifest of [false, true]) {
             async loadProject(text) {
                 state = JSON.parse(text);
                 assert.deepEqual(state.turboWarpPlus, plusProject.turboWarpPlus);
-                if (omitManifest) delete state.turboWarpPlus;
+                if (mode === 'omitted') delete state.turboWarpPlus;
+                if (mode === 'normalized') {
+                    state.turboWarpPlus.uri = 'https://kubohiroya.github.io/turbowarp-plus-projects/72/72a3/01a2a0f9-4541-772e-aa09-23034f9072a3.sb3';
+                    Object.assign(state.turboWarpPlus.extensions[0], {capabilities: [], dependencies: []});
+                }
             }
         };
         const document = {
@@ -280,6 +284,7 @@ for (const omitManifest of [false, true]) {
         }});
         t.after(() => folder.dispose());
         assert.equal(await folder.createFromSnapshot({prepareFiles: async () => files}), 'opened');
+        assert.equal((await folder.save()).status, 'unchanged');
         state.targets[0].volume = 42;
         assert.equal((await folder.save()).status, 'saved');
         const saved = await readText(directory, 'project.source.json');

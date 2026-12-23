@@ -601,6 +601,31 @@ export const projectAssets = (project: Project) => {
 /** Runtime ids of the targets, in the order of the project's `targets`, so a renamed sprite stays the same sprite. */
 export type TargetIdentity = {before: readonly string[]; after: readonly string[]};
 
+// VM serialization can add a project identity and explicit defaults at load time.
+// Compare these against the validated source only. The two VM snapshots must
+// still match exactly, and no VM-generated metadata is copied into the folder.
+function matchesLoadedManifest(original: Json | undefined, loaded: Json): boolean {
+    if (equal(original, loaded)) return true;
+    if (!isObject(original) || !isObject(loaded) ||
+        !Array.isArray(original.extensions) || !Array.isArray(loaded.extensions)) return false;
+    const expected = {...original};
+    if (!Object.hasOwn(original, 'uri') && typeof loaded.uri === 'string' &&
+        loaded.uri.startsWith('https://kubohiroya.github.io/turbowarp-plus-projects/')) {
+        expected.uri = loaded.uri;
+    }
+    const entries = loaded.extensions;
+    expected.extensions = original.extensions.map((entry, i) => {
+        const current = entries[i];
+        if (!isObject(entry) || !isObject(current)) return entry;
+        const normalized = {...entry};
+        for (const key of ['capabilities', 'dependencies']) {
+            if (!Object.hasOwn(entry, key) && equal(current[key], [])) normalized[key] = [];
+        }
+        return normalized;
+    });
+    return equal(expected, loaded);
+}
+
 /**
  * Applies the edits between `before` and `after` (both from the VM) to the project read from the folder, keeping the
  * fields and order the VM does not know. Sprites are matched by `identity` (by name without it): a sprite with the
@@ -617,7 +642,7 @@ export function projectChanges(source: Project, before: Project, after: Project,
     // Keep the exact descriptor from the validated folder, even when the VM omits
     // it from both snapshots. Changing a reference requires a new validated open.
     if (!equal(before.turboWarpPlus, after.turboWarpPlus) ||
-        (after.turboWarpPlus !== undefined && !equal(source.turboWarpPlus, after.turboWarpPlus)) ||
+        (after.turboWarpPlus !== undefined && !matchesLoadedManifest(source.turboWarpPlus, after.turboWarpPlus)) ||
         (source.turboWarpPlus !== undefined && (!equal(before.extensions, after.extensions) ||
             !equal(before.extensionURLs, after.extensionURLs)))) {
         return unsupported('Plus extension references cannot be changed during a folder save');
