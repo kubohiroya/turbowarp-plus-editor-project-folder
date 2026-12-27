@@ -12,7 +12,7 @@ import {shell} from '@codemirror/legacy-modes/mode/shell';
 import {diff as compareText, MergeView} from '@codemirror/merge';
 import {closeSearchPanel, openSearchPanel} from '@codemirror/search';
 import {Compartment, EditorState} from '@codemirror/state';
-import {drawSelection, EditorView, highlightActiveLine, highlightSpecialChars, keymap, lineNumbers} from '@codemirror/view';
+import {drawSelection, EditorView, highlightActiveLine, highlightSpecialChars, keymap, lineNumbers, runScopeHandlers} from '@codemirror/view';
 import {tags} from '@lezer/highlight';
 import type {FileBaseline} from './file-preview.js';
 import {detectIndentUnit, textEditing} from './text-editing.js';
@@ -684,14 +684,16 @@ export function mountTextFile(parent: HTMLElement, options: TextFileOptions) {
         event.preventDefault();
         event.returnValue = '';
     };
+    // The host's find bar takes these keys from the whole document before they reach the file, so the window hands them over.
+    const takeShortcut = (event: KeyboardEvent) => {
+        if (findButton.disabled || event.altKey || !(event.metaKey || event.ctrlKey) || !panel.contains(event.target as Node)) return;
+        if (event.key.toLowerCase() === 'f' && !event.shiftKey) openSearchPanel(view);
+        else if (!/^Arrow(?:Left|Right)$/u.test(event.key) || !view.hasFocus || !runScopeHandlers(view, event, 'editor')) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+    };
+    browser?.addEventListener('keydown', takeShortcut, true);
     panel.addEventListener('keydown', event => {
-        // The editor handles its own; this is for the focus on a button or the minimap.
-        if (!event.defaultPrevented && !findButton.disabled && (event.metaKey || event.ctrlKey) &&
-            !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f') {
-            event.preventDefault();
-            openSearchPanel(view);
-            return;
-        }
         if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 's') return;
         // Let the main window's save shortcut choose the target when the host manages it.
         if (options.hostSaveShortcut && panel.ownerDocument === document) return;
@@ -728,6 +730,7 @@ export function mountTextFile(parent: HTMLElement, options: TextFileOptions) {
             toolbarObserver?.disconnect();
             externalEditor?.close();
             browser?.removeEventListener('beforeunload', beforeUnload);
+            browser?.removeEventListener('keydown', takeShortcut, true);
             destroyDiff();
             view.destroy();
             shell.remove();

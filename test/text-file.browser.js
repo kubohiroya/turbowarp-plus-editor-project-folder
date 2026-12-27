@@ -222,6 +222,26 @@ test('searching, brackets, indentation and folding work in the normal view', asy
     await expect(query).toBeFocused();
     await close.click();
 
+    // The host's find bar takes these keys from the document first, except in a text file.
+    await page.evaluate(() => {
+        globalThis.taken = [];
+        document.addEventListener('keydown', event => {
+            if (!(event.ctrlKey || event.metaKey) || !['f', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+            taken.push(event.key);
+            event.preventDefault();
+            event.stopPropagation();
+        }, true);
+    });
+    await editor.press('ControlOrMeta+f');
+    await expect(query).toBeFocused();
+    await close.click();
+    await editor.press('ControlOrMeta+a');
+    await editor.pressSequentially('word');
+    await editor.press('ControlOrMeta+ArrowLeft');
+    await editor.pressSequentially('a ');
+    assert.equal(await text(), 'a word');
+    assert.deepEqual(await page.evaluate(() => taken), []);
+
     await editor.press('ControlOrMeta+a');
     await editor.press('Delete');
     await editor.pressSequentially('{');
