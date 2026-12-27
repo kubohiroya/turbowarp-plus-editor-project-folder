@@ -1200,7 +1200,7 @@ function FolderView({vm, locale = 'en', marks: followMarks, fileStatuses: follow
                 const request = createFilePreview(directory, `${keyFor(directory)}/${entry.path}`, entry, locale, readBaseline, externalEditor);
                 setUnavailable(openFile(request) ? undefined : directory);
             })} />
-        {unavailable === directory && <p className={`${prefix}-status`} role="status">{message.unavailable}</p>}
+        {unavailable === directory && <p className={`${prefix}-status ${prefix}-unavailable`} role="status">{message.unavailable}</p>}
     </>;
 }
 
