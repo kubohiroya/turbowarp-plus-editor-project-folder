@@ -1,3 +1,5 @@
+import type {ExternalEditorPort} from './external-file-editor.js';
+
 interface FilePreviewSession {
     requestClose(): void;
     dispose(): void;
@@ -61,7 +63,8 @@ async function fileAt(directory: FileSystemDirectoryHandle, path: string): Promi
 }
 
 export function createFilePreview(directory: FileSystemDirectoryHandle, documentId: string,
-    {name, path}: {name: string; path: string}, locale: string, readBaseline?: ReadFileBaseline): FilePreviewRequest {
+    {name, path}: {name: string; path: string}, locale: string, readBaseline?: ReadFileBaseline,
+    externalEditor?: ExternalEditorPort): FilePreviewRequest {
     return {
         reference: {providerId: 'turbowarp-plus-project-folder', documentId},
         filename: name,
@@ -128,6 +131,7 @@ export function createFilePreview(directory: FileSystemDirectoryHandle, document
                 textSession = mountTextFile(panel, {
                     path, extension, content, locale, limit: textLimit, readHandle, close,
                     readBaseline: readBaseline && (() => readBaseline(directory, path, textLimit)),
+                    externalEditor,
                     readProjectText: async file => {
                         const found = await (await fileAt(directory, file)).getFile();
                         if (found.size > textLimit) throw new Error('The file exceeds the text limit.');
