@@ -1,3 +1,4 @@
+import {mediaKind} from '@kubohiroya/turbowarp-plus-editor-media-editor';
 import type {ExternalEditorPort} from './external-file-editor.js';
 
 interface FilePreviewSession {
@@ -38,6 +39,11 @@ const styles = `
 .twpf-preview{box-sizing:border-box;height:100%;overflow:auto;padding:1rem;color:var(--text-primary,inherit);
 background:var(--ui-primary,transparent)}
 .twpf-preview:has(.twpf-text-file){padding:0;overflow:hidden}
+.twpf-preview:has(.twpf-media-edit){display:flex;flex-direction:column;gap:.6rem}
+.twpf-preview:has(.twpf-media-edit)>:is(img,video){min-height:0}
+.twpf-preview:has(.twpm){padding:0;overflow:hidden}
+.twpf-media-edit{align-self:flex-start;flex:none;font:inherit;font-size:.85em;color:inherit;background:transparent;
+border:1px solid var(--ui-black-transparent,rgba(128,128,128,.45));border-radius:.3rem;padding:.25rem .7rem;cursor:pointer}
 .twpf-preview img,.twpf-preview video{display:block;max-width:100%;max-height:100%;margin:auto;object-fit:contain}
 .twpf-preview audio{width:min(100%,32rem)}
 `;
@@ -46,11 +52,13 @@ const messages = {
     en: {
         loading: 'Loading file…', failed: 'This file could not be read.',
         unsupported: 'This file cannot be previewed.', mediaError: 'This media could not be opened.',
+        edit: 'Edit',
         large: 'This text file is too large to open (4 MiB limit).'
     },
     ja: {
         loading: 'ファイルを読み込んでいます…', failed: 'このファイルを読み込めません。',
         unsupported: 'このファイルはプレビューできません。', mediaError: 'このメディアを開けません。',
+        edit: '編集',
         large: 'このテキストファイルは開けるサイズの上限（4 MiB）を超えています。'
     }
 };
@@ -86,9 +94,29 @@ export function createFilePreview(directory: FileSystemDirectoryHandle, document
             let url: string | undefined;
             let media: HTMLMediaElement | undefined;
             let textSession: ReturnType<typeof import('./text-file-editor.js').mountTextFile> | undefined;
+            let mediaSession: ReturnType<typeof import('./media-file.js').mountMediaFile> | undefined;
+            const session = () => textSession ?? mediaSession;
             const readHandle = () => fileAt(directory, path);
+            const releaseMedia = () => {
+                media?.pause();
+                if (url) URL.revokeObjectURL(url);
+                url = undefined;
+            };
 
             const show = (node: HTMLElement) => status.replaceWith(node);
+            const edit = async (view: HTMLElement, button: HTMLElement) => {
+                const [bytes, {mountMediaFile}] = await Promise.all([
+                    readHandle().then(handle => handle.getFile()).then(file => file.arrayBuffer()), import('./media-file.js')
+                ]);
+                if (disposed) return;
+                releaseMedia();
+                view.remove();
+                status.remove();
+                button.remove();
+                mediaSession = mountMediaFile(panel, {directory, path, name, bytes: new Uint8Array(bytes), locale, readHandle, close,
+                    onDirtyChange: onSaveAvailable});
+                onSaveAvailable?.();
+            };
             const load = async () => {
                 const file = await (await readHandle()).getFile();
                 if (disposed) return;
@@ -113,6 +141,21 @@ export function createFilePreview(directory: FileSystemDirectoryHandle, document
                     }
                     view.src = url;
                     show(view);
+                    if (mediaKind(name)) {
+                        const button = document.createElement('button');
+                        button.type = 'button';
+                        button.className = 'twpf-media-edit';
+                        button.textContent = message.edit;
+                        view.before(button);
+                        button.addEventListener('click', () => {
+                            button.disabled = true;
+                            void edit(view, button).catch(() => {
+                                if (disposed) return;
+                                status.textContent = message.failed;
+                                button.replaceWith(status);
+                            });
+                        });
+                    }
                     return;
                 }
                 if (file.size > textLimit) {
@@ -144,15 +187,20 @@ export function createFilePreview(directory: FileSystemDirectoryHandle, document
             };
             void load().catch(() => {if (!disposed) status.textContent = message.failed;});
             return {
-                get save() {return textSession?.save;},
-                get fileEdit() {return textSession && {directory, path, isDirty: textSession.isDirty,
-                    readUnsaved: textSession.readUnsaved, save: textSession.save};},
-                requestClose() {if (textSession) textSession.requestClose(); else close();},
+                get save() {return session()?.save;},
+                get fileEdit() {
+                    const current = session();
+                    return current && {directory, path, isDirty: current.isDirty, readUnsaved: current.readUnsaved, save: current.save};
+                },
+                requestClose() {
+                    const current = session();
+                    if (current) current.requestClose();
+                    else close();
+                },
                 dispose() {
                     disposed = true;
-                    textSession?.dispose();
-                    media?.pause();
-                    if (url) URL.revokeObjectURL(url);
+                    session()?.dispose();
+                    releaseMedia();
                     panel.remove();
                 }
             };
