@@ -49,7 +49,11 @@ globalThis.renderWritableExplorer = async () => {
     await collision.getDirectoryHandle('source', {create: true});
     await collision.getFileHandle('note.txt', {create: true});
     await directory.getDirectoryHandle('destination', {create: true});
-    return render({directory, locale: 'ja', mutate: operation => operation(() => {})});
+    globalThis.openedInSystem = [];
+    return render({directory, locale: 'ja', mutate: operation => operation(() => {}), openInSystem: async (file, entry) => {
+        globalThis.openedInSystem.push({path: entry.path, size: file.size});
+        return !entry.name.endsWith('.js');
+    }});
 };
 
 globalThis.renderFileStatuses = locale => render({directory: globalThis.droppedDirectory, locale,

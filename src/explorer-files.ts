@@ -180,6 +180,34 @@ export function canMoveExplorerEntry(path: string, destination: string) {
     return parentPath(path) !== destination && path !== destination && !destination.startsWith(`${path}/`);
 }
 
+/** `name`, or `name (2)`, `name (3)`… before the extension while the name is taken. */
+async function unusedName(directory: FileSystemDirectoryHandle, name: string, kind: FileSystemHandleKind) {
+    const dot = kind === 'file' ? name.lastIndexOf('.') : -1;
+    const [stem, extension] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
+    let candidate = name;
+    for (let count = 2; !await explorerNameAvailable(directory, candidate); count++) candidate = `${stem} (${count})${extension}`;
+    return candidate;
+}
+
+/** Copies an entry of the folder into `destination`, under a free name. The original stays. */
+export async function duplicateExplorerEntry(root: FileSystemDirectoryHandle,
+    entry: {path: string; name: string; kind: FileSystemHandleKind}, destination: FileSystemDirectoryHandle,
+    destinationPath: string, guard: () => void) {
+    if (destinationPath === entry.path || destinationPath.startsWith(`${entry.path}/`)) {
+        throw new ExplorerFileError('invalidDestination');
+    }
+    const parent = await resolveExplorerDirectory(root, parentPath(entry.path));
+    const source = entry.kind === 'file' ? await parent.getFileHandle(entry.name) : await parent.getDirectoryHandle(entry.name);
+    const name = await unusedName(destination, entry.name, entry.kind);
+    const copy = await copyEntry(parent, source, destination, name, guard);
+    try {
+        await copy.verify();
+    } catch (error) {
+        await removeIncompleteCopy(destination, name);
+        throw error;
+    }
+}
+
 export async function moveExplorerEntry(root: FileSystemDirectoryHandle,
     entry: {path: string; name: string; kind: FileSystemHandleKind}, destination: FileSystemDirectoryHandle,
     destinationPath: string, guard: () => void) {

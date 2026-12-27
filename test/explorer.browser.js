@@ -293,6 +293,155 @@ test('creates folders and moves files and folder trees with drag feedback', asyn
     }), 'notes\0data');
 });
 
+test('creates files that open in their kind of program', async t => {
+    const page = await open(t, {withFolder: false});
+    await page.evaluate(() => window.renderWritableExplorer());
+    const row = path => page.locator(`[data-path="${path}"]`);
+    const create = async (menu, kind, name) => {
+        await menu();
+        await page.getByRole('menuitem', {name: '新規ファイルを作成…', exact: true}).click();
+        const dialog = page.getByRole('dialog', {name: '新規ファイルを作成', exact: true});
+        await dialog.getByRole('combobox', {name: '種類'}).selectOption(kind);
+        await dialog.getByRole('textbox', {name: 'ファイル名'}).fill(name);
+        await dialog.getByRole('button', {name: '作成', exact: true}).click();
+        await expect(dialog).toBeHidden();
+    };
+    const inFolder = () => row('destination').click({button: 'right'});
+    await expect(row('destination')).toBeVisible();
+    for (const kind of ['md', 'json', 'svg', 'png', 'wav']) {
+        await create(inFolder, kind, 'new');
+        await expect(row(`destination/new.${kind}`)).toBeVisible();
+    }
+    await create(inFolder, 'txt', 'typed.TXT');
+    await expect(row('destination/typed.TXT')).toBeVisible();
+    // A file row creates beside the file, and the empty area in the folder itself.
+    await create(() => row('destination/new.md').click({button: 'right'}), '', 'data.csv');
+    await expect(row('destination/data.csv')).toBeVisible();
+    await page.evaluate(() => {
+        const root = document.getElementById('root');
+        root.style.height = '700px';
+        root.firstElementChild.style.height = '100%';
+    });
+    await create(() => page.locator('.twpf-explorer-drop').click({button: 'right', position: {x: 200, y: 600}}), 'html', 'index');
+    await expect(row('index.html')).toBeVisible();
+    assert.deepEqual(await page.evaluate(() => window.opened.map(entry => entry.path)), ['destination/new.md', 'destination/new.json',
+        'destination/new.svg', 'destination/new.png', 'destination/new.wav', 'destination/typed.TXT', 'destination/data.csv', 'index.html']);
+    assert.deepEqual(await page.evaluate(async () => {
+        const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle('destination');
+        const file = async name => (await directory.getFileHandle(name)).getFile();
+        const bitmap = await createImageBitmap(await file('new.png'));
+        const image = new Image();
+        image.src = URL.createObjectURL(new Blob([await file('new.svg')], {type: 'image/svg+xml'}));
+        await image.decode();
+        const audio = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(await (await file('new.wav')).arrayBuffer());
+        return {json: JSON.parse(await (await file('new.json')).text()), png: [bitmap.width, bitmap.height],
+            svg: [image.width, image.height], wav: audio.duration};
+    }), {json: {}, png: [480, 360], svg: [480, 360], wav: 1});
+    await create(inFolder, 'md', 'new');
+    await expect(page.getByRole('alert')).toContainText('同じ名前のファイルまたはフォルダがあります。');
+});
+
+test('copies, cuts and pastes with the keys, the menu and the computer without reaching the page', async t => {
+    const page = await open(t, {withFolder: false});
+    await page.evaluate(() => window.renderWritableExplorer());
+    await page.evaluate(() => {
+        window.leaked = [];
+        for (const type of ['keydown', 'copy', 'cut', 'paste']) document.addEventListener(type, event => {
+            if (type !== 'keydown' || ['c', 'x', 'v', 'Delete', 'F2'].includes(event.key)) window.leaked.push(event.key ?? type);
+        });
+    });
+    const row = path => page.locator(`[data-path="${path}"]`);
+    const text = path => page.evaluate(async path => {
+        const parts = path.split('/');
+        let directory = await navigator.storage.getDirectory();
+        for (const part of parts.slice(0, -1)) directory = await directory.getDirectoryHandle(part);
+        return (await (await directory.getFileHandle(parts.at(-1))).getFile()).text();
+    }, path);
+    await row('source').click();
+    await row('source/note.txt').press('ControlOrMeta+c');
+    await row('source/note.txt').press('ControlOrMeta+v');
+    await expect(row('source/note (2).txt')).toBeVisible();
+    assert.equal(await text('source/note (2).txt'), 'notes\0data');
+    await row('source/note (2).txt').press('ControlOrMeta+x');
+    await expect(row('source/note (2).txt')).toHaveAttribute('data-cut', '');
+    await row('destination').press('ControlOrMeta+v');
+    await expect(row('destination/note (2).txt')).toBeVisible();
+    await expect(row('source/note (2).txt')).toHaveCount(0);
+
+    await row('source').click({button: 'right'});
+    await page.getByRole('menuitem', {name: 'コピー', exact: true}).click();
+    await row('destination').click({button: 'right'});
+    await page.getByRole('menuitem', {name: '貼り付け', exact: true}).click();
+    await expect(row('destination/source')).toBeVisible();
+    assert.equal(await text('destination/source/note.txt'), 'notes\0data');
+    // The same entry is what the keys paste, too.
+    await row('collision').press('ControlOrMeta+v');
+    await expect(row('collision/source (2)')).toBeVisible();
+    await row('source/empty').press('ControlOrMeta+v');
+    await expect(page.getByRole('alert')).toContainText('このフォルダには移動できません。');
+
+    // Files copied in another app win over the entry copied here before.
+    await row('destination').evaluate(node => {
+        const clipboardData = new DataTransfer();
+        clipboardData.items.add(new File(['outside'], 'outside.txt'));
+        node.dispatchEvent(new ClipboardEvent('paste', {clipboardData, bubbles: true, cancelable: true}));
+    });
+    await expect(row('destination/outside.txt')).toBeVisible();
+    assert.equal(await text('destination/outside.txt'), 'outside');
+
+    await row('destination/outside.txt').press('F2');
+    await page.getByRole('dialog', {name: '名前を変更', exact: true}).getByRole('button', {name: 'キャンセル'}).click();
+    await row('destination/outside.txt').press('Delete');
+    await page.getByRole('dialog', {name: '削除', exact: true}).getByRole('button', {name: '削除', exact: true}).click();
+    await expect(row('destination/outside.txt')).toHaveCount(0);
+    assert.deepEqual(await page.evaluate(() => window.leaked), []);
+});
+
+test('gives files to the computer by dragging, exporting and opening', async t => {
+    const page = await open(t, {withFolder: false});
+    await page.evaluate(() => window.renderWritableExplorer());
+    const row = path => page.locator(`[data-path="${path}"]`);
+    await row('source').click();
+    const note = row('source/note.txt');
+    const menu = async name => {
+        await note.click({button: 'right'});
+        await page.getByRole('menuitem', {name, exact: true}).click();
+    };
+    const [download] = await Promise.all([page.waitForEvent('download'), menu('コンピューターに書き出す…')]);
+    assert.equal(download.suggestedFilename(), 'note.txt');
+    assert.equal(await readFile(await download.path(), 'utf8'), 'notes\0data');
+    await menu('既定のアプリで開く');
+    await expect.poll(() => page.evaluate(() => window.openedInSystem)).toEqual([{path: 'source/note.txt', size: 10}]);
+    await expect(page.getByRole('alert')).toHaveCount(0);
+
+    await page.evaluate(() => document.addEventListener('dragstart', event => {
+        window.dragged = event.dataTransfer.getData('DownloadURL');
+    }));
+    const box = await note.boundingBox();
+    await page.mouse.move(box.x + 40, box.y + box.height / 2);
+    await page.mouse.down();
+    // Chromium reads the file while the button is held, before the pointer has moved far enough to drag.
+    await page.waitForTimeout(100);
+    await page.mouse.move(box.x + 60, box.y + box.height / 2, {steps: 4});
+    await expect.poll(() => page.evaluate(() => window.dragged)).toMatch(/^text\/plain:note\.txt:blob:/u);
+    assert.equal(await page.evaluate(async () => (await fetch(window.dragged.slice('text/plain:note.txt:'.length))).text()), 'notes\0data');
+    await page.mouse.up();
+
+    await page.evaluate(async () => {
+        const outside = await (await navigator.storage.getDirectory()).getDirectoryHandle('outside', {create: true});
+        window.showDirectoryPicker = async () => outside;
+    });
+    await row('source').click({button: 'right'});
+    await page.getByRole('menuitem', {name: 'コンピューターに書き出す…', exact: true}).click();
+    await expect.poll(() => page.evaluate(async () => {
+        try {
+            const outside = await (await navigator.storage.getDirectory()).getDirectoryHandle('outside');
+            const source = await outside.getDirectoryHandle('source');
+            return (await (await source.getFileHandle('note.txt')).getFile()).text();
+        } catch {return null;}
+    })).toBe('notes\0data');
+});
+
 test('copies folders and files dropped from the computer, with every level of the folder', async t => {
     const page = await open(t, {withFolder: false});
     await page.evaluate(() => window.renderWritableExplorer());
