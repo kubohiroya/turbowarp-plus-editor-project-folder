@@ -34,6 +34,8 @@ const messages = {
         deviceUnavailable: 'This browser cannot open folders on your device. Use Chrome or Edge, or open a folder saved in this browser.',
         replace: 'Replace the open project and discard its unsaved changes?',
         replaceTitle: 'Unsaved Changes', replaceConfirm: 'Discard and Open',
+        sharedCopy: 'The project shared with another tab differs from the project folder. Saving replaces the contents of the folder with what this tab shows. Save?',
+        sharedCopyTitle: 'Different from the Project Folder', sharedCopyConfirm: 'Overwrite and Save',
         opened: 'Project folder opened.', saved: 'Project folder saved.', unchanged: 'No changes to save.',
         projectUnchanged: 'Project data is unchanged.',
         workspacePending: 'Workspace settings could not be saved yet. Plus Editor will retry. Save again if you make more edits.',
@@ -65,6 +67,8 @@ const messages = {
         deviceUnavailable: 'このブラウザーでは端末のフォルダを開けません。Chrome か Edge を使うか、ブラウザーに保存したフォルダを開いてください。',
         replace: '未保存の変更を破棄して、別の作品を開きますか？',
         replaceTitle: '未保存の変更', replaceConfirm: '破棄して開く',
+        sharedCopy: '別のタブと共有している作品が、プロジェクトフォルダの内容と違います。保存すると、フォルダの内容をこのタブの内容で置き換えます。保存しますか？',
+        sharedCopyTitle: 'プロジェクトフォルダとの違い', sharedCopyConfirm: '上書きして保存',
         opened: 'プロジェクトフォルダを開きました。', saved: 'プロジェクトフォルダに保存しました。', unchanged: '保存する変更はありません。',
         projectUnchanged: '作品本体に変更はありません。',
         workspacePending: 'ワークスペース設定は保存待ちです。再試行します。編集を続けた場合は、もう一度保存してください。',
@@ -229,6 +233,12 @@ export function mountProjectFolder({vm, document, host, locale = 'en', autoReloa
             confirmLabel: message.replaceConfirm, destructive: true});
     };
     const session = createFolderSession(vm, host);
+    // Asked before the save takes its locks, so another tab is not kept waiting for the answer.
+    const confirmSave = async (language: string) => {
+        const message = messageFor(language);
+        if (!await session.confirmSave(() => ask(language, {title: message.sharedCopyTitle, message: message.sharedCopy,
+            confirmLabel: message.sharedCopyConfirm, destructive: true}))) throw new DOMException('The save was stopped.', 'AbortError');
+    };
     const status = document.createElement('output');
     status.dataset.projectFolderStatus = '';
     status.setAttribute('role', 'status');
@@ -434,7 +444,7 @@ export function mountProjectFolder({vm, document, host, locale = 'en', autoReloa
                     if (session.directory !== directory) throw new FolderError('conflict');
                     return session.save();
                 });
-                void (host.saveWithLock?.(save) ?? save()).then(({status, sourceRemoved, screenState}) => {
+                void confirmSave(locale).then(() => host.saveWithLock?.(save) ?? save()).then(({status, sourceRemoved, screenState}) => {
                     const detail = sourceRemoved.length ? ` ${message.sourceRemoved(sourceRemoved)}` : '';
                     const deferred = screenState === 'deferred';
                     const outcome = deferred && status === 'unchanged' ? message.projectUnchanged : message[status];
@@ -487,7 +497,10 @@ export function mountProjectFolder({vm, document, host, locale = 'en', autoReloa
         /** Checks the open project files by content and presents changes through the normal reload flow. */
         checkForExternalChanges: (language = locale): Promise<ExternalChangeCheck> =>
             checkForChanges?.(language) ?? Promise.resolve('unavailable'),
-        save: () => withBrowserProject(session.directory, () => session.save()).finally(renderReload),
+        save: async () => {
+            await confirmSave(locale);
+            return withBrowserProject(session.directory, () => session.save()).finally(renderReload);
+        },
         /** Leaves the saved resource intact when another project or a catalog operation replaces it. */
         detach: () => session.detach(),
         /** The folders kept in this browser, when they are offered, for a host that lists or exports them. */
@@ -631,6 +644,22 @@ export function mountProjectFolder({vm, document, host, locale = 'en', autoReloa
             status.remove();
         }
     };
+}
+
+/**
+ * Loads the open project into `vm` again without closing its folder, for a host that shares one project between tabs
+ * and replaces this tab's copy with the shared one. `load` must load the same project; without an open folder it just runs.
+ */
+export function keepProjectFolder<T>(vm: object, load: () => Promise<T>): Promise<T> {
+    return menus.get(vm as FolderVM)?.session.keepOpen(load) ?? load();
+}
+
+/**
+ * Tells the open folder of `vm` that another tab sharing the project saved it, at a moment when the VM holds the saved
+ * contents. The save is then not reported as an external change, unless the folder holds something else.
+ */
+export function noteSharedProjectSave(vm: object) {
+    menus.get(vm as FolderVM)?.session.noteSharedSave();
 }
 
 export function projectFolderActions(vm: FolderVM, locale = 'en') {

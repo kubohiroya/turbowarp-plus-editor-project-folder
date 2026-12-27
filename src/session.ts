@@ -172,7 +172,12 @@ type PendingUpdate = {update: FolderUpdate; edits: Edits | null; stable: boolean
 type Pending = PendingUpdate | 'structure' | 'waiting' | 'asset-waiting' | 'asset-invalid';
 /** The folder to open, and the folder the user chose for it, which defaults to `directory`. */
 export type Chosen = {directory: FileSystemDirectoryHandle; root?: FileSystemDirectoryHandle};
-type Session = {source: FolderSource; root: FileSystemDirectoryHandle; baseline: Project; ids: string[] | undefined;
+/** What the folder holds once another tab that shares this project has saved the edits this tab had then. */
+type SharedSave = {baseline: Project; ids: string[] | undefined; project: Project; embedded: FolderSource['embedded'];
+    palette: FolderSource['palette']; states: ReadonlyMap<string, Uint8Array>; extensions: ReadonlyMap<string, Uint8Array>};
+type Session = {source: FolderSource; sharedSave?: SharedSave;
+    /** The copy loaded by `keepOpen` differs from the folder, and the user has not agreed to write it there. */
+    sharedCopyDiffers?: boolean; root: FileSystemDirectoryHandle; baseline: Project; ids: string[] | undefined;
     stage: object; pending: Pending | null; screenStateText: string | undefined;
     verifyContents?: boolean; screenStateCache?: Extract<ReadableScreenState, {kind: 'present'}>; pendingScreenSave?: number};
 export type ExternalChangeCheck = 'changed' | 'unchanged' | 'unavailable';
@@ -194,6 +199,10 @@ type SaveResult = {status: 'saved' | 'unchanged'; sourceRemoved: string[]; scree
 type SaveDirectory = {directory: FileSystemDirectoryHandle; files: Map<string, Uint8Array>; prefix: string};
 
 type VMAsset = {assetId: string; dataFormat: string; data?: Uint8Array};
+const sameFiles = (a: ReadonlyMap<string, Uint8Array>, b: ReadonlyMap<string, Uint8Array>) =>
+    a.size === b.size && [...a].every(([name, data]) => b.has(name) && sameBytes(data, b.get(name)!));
+const samePalette = (a: FolderSource['palette'], b: FolderSource['palette']) =>
+    a && b ? sameBytes(encodePalette(a), encodePalette(b)) : !a === !b;
 const encodeJson = (value: unknown) => new TextEncoder().encode(`${JSON.stringify(value, null, 2)}\n`);
 
 // The folder uses source format 2 exactly when it has palette settings, and format 1 otherwise.
@@ -298,7 +307,33 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
         const removed = [...source.bytes.keys()].filter(name => !needed.has(name));
         // The manifest changes with the asset list and when the folder moves between format 1 and 2.
         const manifestChanged = added.length > 0 || removed.length > 0 || (paletteBytes === null) !== (previousPalette === null);
-        return {result, extensionSave, added, removed, palette, paletteBytes, paletteChanged, manifestChanged, stateWrites, stateRemoved};
+        return {result, extensionSave, added, removed, palette, paletteBytes, paletteChanged, manifestChanged, states, stateWrites, stateRemoved};
+    };
+    // Another tab's save looks like an external change here. It is taken over without touching the VM, and only when
+    // the folder holds exactly what this tab would have written, so a real external change is still reported.
+    const adoptSharedSave = async (session: Session, mayAdopt: () => boolean) => {
+        const shared = session.sharedSave;
+        const {source} = session;
+        if (!shared) return false;
+        let next: FolderSource;
+        try {
+            next = await readFolder(source.directory, vm.runtime.storage);
+        } catch (error) {
+            if (error instanceof FolderError || error instanceof DOMException) return false;
+            throw error;
+        }
+        if (session.sharedSave !== shared || session.source !== source || !mayAdopt() ||
+            !equal(next.project, shared.project) || !equal(next.embedded, shared.embedded) ||
+            !samePalette(next.palette, shared.palette) || !sameFiles(next.stateBytes, shared.states) ||
+            !sameFiles(next.extensionBytes, shared.extensions)) return false;
+        session.source = next;
+        session.baseline = shared.baseline;
+        session.ids = shared.ids;
+        session.pending = null;
+        session.verifyContents = false;
+        session.sharedSave = undefined;
+        session.sharedCopyDiffers = false;
+        return true;
     };
     // The explorer's tree from the folder's screen state. It can arrive before or after the folder is current.
     let expectingTree = false;
@@ -350,7 +385,13 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
         if (screenState === 'complete' && current === session && revision === saveRevision) host.onSaved();
         return screenState;
     };
-    const loaded = () => setCurrent(null);
+    const differsFromFolder = (session: Session, edited: Project) => {
+        const {result, extensionSave, paletteChanged, manifestChanged, stateWrites, stateRemoved} = planSave(session, edited);
+        return result !== null || paletteChanged || manifestChanged || extensionSave.manifestChanged || extensionSave.writes.size > 0 ||
+            stateWrites.length > 0 || stateRemoved.length > 0;
+    };
+    let keeping: Session | null = null;
+    const loaded = () => {if (!keeping || keeping !== current) setCurrent(null);};
     vm.runtime.on('PROJECT_LOADED', loaded);
     vm.on('PROJECT_CHANGED', changed);
     const active = (session: Session) => {
@@ -505,9 +546,15 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
         const {baseline, source} = session;
         const previousScreenState = session.screenStateText;
         const versionsToCache = new Map<string, string>();
-        scanning = Promise.all([readUpdate(session, versionsToCache, verifyContents), readScreen]).then(([pending, disk]) => {
-            if (current !== session || session.baseline !== baseline || session.source !== source || busy ||
-                vm.runtime.getTargetForStage() !== session.stage) return false;
+        scanning = Promise.all([readUpdate(session, versionsToCache, verifyContents), readScreen]).then(async ([pending, disk]) => {
+            const mayApply = () => current === session && session.baseline === baseline && session.source === source && !busy &&
+                vm.runtime.getTargetForStage() === session.stage;
+            if (!mayApply()) return false;
+            if (pending && session.sharedSave && await adoptSharedSave(session, mayApply)) {
+                notify();
+                return false;
+            }
+            if (!mayApply()) return false;
             for (const [path, version] of versionsToCache) source.versions.set(path, version);
             session.pending = pending;
             session.verifyContents = pending !== null && verifyContents;
@@ -520,6 +567,74 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
     };
     return {
         detach() {setCurrent(null);},
+        /**
+         * Runs `load`, which loads this same project into the VM again, and keeps the folder open: the next save still
+         * writes the difference from the folder. The folder closes when the load fails. The loaded copy can hold another
+         * tab's unsaved edits, or be older than the folder; when it differs, `confirmSave` asks before the next save.
+         */
+        async keepOpen<T>(load: () => Promise<T>): Promise<T> {
+            const session = current;
+            if (!session || busy || keeping) return load();
+            keeping = session;
+            busy = true;
+            const screen = host.screenState;
+            // Without this the load would take the default layout, and the next save would write it to the folder.
+            screen?.prepareLoad(screen.serialize() ?? session.screenStateText);
+            try {
+                const result = await load();
+                const stage = vm.runtime.getTargetForStage();
+                if (current === session) {
+                    if (stage) {
+                        session.stage = stage;
+                        session.ids = identify(session.baseline);
+                        session.sharedSave = undefined;
+                        try {
+                            const edited = snapshot();
+                            session.sharedCopyDiffers = differsFromFolder(session, edited);
+                            if (!session.sharedCopyDiffers) {
+                                session.baseline = edited;
+                                session.ids = identify(edited);
+                            }
+                        } catch (error) {
+                            if (!(error instanceof FolderError)) throw error;
+                            session.sharedCopyDiffers = true;
+                        }
+                    } else setCurrent(null);
+                }
+                return result;
+            } catch (error) {
+                if (current === session) setCurrent(null);
+                throw error;
+            } finally {
+                keeping = null;
+                busy = false;
+                notifyEdits();
+            }
+        },
+        /** Another tab saved this project to the folder while the VM here held the same contents. */
+        noteSharedSave() {
+            const session = current;
+            if (!session || busy) return;
+            session.sharedSave = undefined;
+            try {
+                const edited = snapshot();
+                const ids = identify(edited);
+                // The folder as this tab knows it already has these contents.
+                if (!differsFromFolder(session, edited)) {
+                    session.sharedCopyDiffers = false;
+                    return;
+                }
+                const {extensionSave, palette, states} = planSave(session, edited);
+                const extensions = new Map([...session.source.extensionBytes, ...extensionSave.writes]);
+                for (const name of extensionSave.removed) extensions.delete(name);
+                session.sharedSave = {baseline: edited, ids, project: extensionSave.project, embedded: extensionSave.embedded,
+                    palette, states, extensions};
+                // Read the folder again before offering or applying a change found before this save was known.
+                session.pending = null;
+            } catch (error) {
+                if (!(error instanceof FolderError)) throw error;
+            }
+        },
         /** Calls `listener` when a folder opens or closes, and after a save. Returns the function that stops it. */
         subscribe(listener: () => void) {
             listeners.add(listener);
@@ -829,12 +944,29 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
                 return createProjectFolder({directory, files, storage: vm.runtime.storage, overwrite, current: currentProject});
             }, currentProject);
         },
+        /** Asks once before a shared copy that differs from the folder is saved over it. True when the save may go on. */
+        async confirmSave(ask: () => boolean | Promise<boolean>): Promise<boolean> {
+            const session = current;
+            if (!session?.sharedCopyDiffers || busy) return true;
+            const mayGoOn = () => current === session && !busy && vm.runtime.getTargetForStage() === session.stage;
+            if (session.sharedSave) await adoptSharedSave(session, mayGoOn);
+            if (session.sharedCopyDiffers && mayGoOn()) {
+                if (!await ask()) return false;
+                session.sharedCopyDiffers = false;
+            }
+            return true;
+        },
         async save(): Promise<SaveResult> {
             if (!current || busy) throw new FolderError('conflict');
             const session = current;
             active(session);
             busy = true;
             try {
+                if (session.sharedSave) {
+                    await adoptSharedSave(session, () => current === session && vm.runtime.getTargetForStage() === session.stage);
+                    active(session);
+                }
+                if (session.sharedCopyDiffers) throw new FolderError('conflict');
                 const saveRevision = revision;
                 const edited = snapshot();
                 const ids = identify(edited);
@@ -950,6 +1082,7 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
                 }
                 session.baseline = edited;
                 session.ids = ids;
+                session.sharedSave = undefined;
                 session.pending = null;
                 session.verifyContents = false;
                 const screenState = await finishSave(session, saveRevision);
