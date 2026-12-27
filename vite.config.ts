@@ -13,6 +13,8 @@ export default defineConfig({
             fileName: (_format, name) => `${name}.js`
         },
         rolldownOptions: {
+            // Installed with this package: it carries the notices of the editors inside it.
+            external: ['@kubohiroya/turbowarp-plus-editor-media-editor'],
             // The explorer renders with the host's React; Headless Tree is bundled.
             plugins: [esmExternalRequirePlugin({external: ['react', 'react-dom']})],
             // The dialog frame comes from the windows package, whose entry also holds its React components. Its modules

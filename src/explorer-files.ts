@@ -181,7 +181,7 @@ export function canMoveExplorerEntry(path: string, destination: string) {
 }
 
 /** `name`, or `name (2)`, `name (3)`… before the extension while the name is taken. */
-async function unusedName(directory: FileSystemDirectoryHandle, name: string, kind: FileSystemHandleKind) {
+export async function unusedName(directory: FileSystemDirectoryHandle, name: string, kind: FileSystemHandleKind) {
     const dot = kind === 'file' ? name.lastIndexOf('.') : -1;
     const [stem, extension] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
     let candidate = name;
