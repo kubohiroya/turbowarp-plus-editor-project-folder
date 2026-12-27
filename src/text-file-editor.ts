@@ -16,6 +16,7 @@ import {tags} from '@lezer/highlight';
 import type {FileBaseline} from './file-preview.js';
 import {textMinimap} from './text-minimap.js';
 import {connectExternalFileEditor} from './external-file-editor.js';
+import type {ExternalEditorPort} from './external-file-editor.js';
 import {createPlusDialog, dialogAction} from '@kubohiroya/turbowarp-plus-editor-windows';
 import {askInDialog} from './ask.js';
 import type {Ask} from './ask.js';
@@ -125,6 +126,7 @@ const messages = {
         viewMode: 'View mode', external: 'Edit in VSCode', importExternal: 'Finish and import edits',
         externalTitle: 'Editing in VSCode', cancelExternal: 'Finish without importing',
         externalUnavailable: 'Open Plus Editor through the local companion to edit this file in VSCode.',
+        externalUnsupported: 'This file cannot be edited in VSCode from here.',
         externalOpening: 'Opening VSCode…', externalHint: 'Save in VSCode, then choose “Finish and import edits”. This tab stays locked until you finish.',
         externalNoSchema: 'Opened without a JSON Schema, because “$” could not be used.',
         externalReading: 'Reading external edits…', externalImported: 'External edits imported. Save the file to keep them.',
@@ -148,6 +150,7 @@ const messages = {
         viewMode: '表示モード', external: 'VSCodeで編集', importExternal: '終了して取り込む',
         externalTitle: 'VSCodeで編集中', cancelExternal: '取り込まずに終了',
         externalUnavailable: 'VSCodeで編集するには、ローカル連携からPlus Editorを開いてください。',
+        externalUnsupported: 'このファイルは、ここからVSCodeで編集できません。',
         externalOpening: 'VSCodeを開いています…', externalHint: 'VSCodeで保存後、「終了して取り込む」を押してください。終了までこのタブの操作はできません。',
         externalNoSchema: '「$」を利用できないため、JSON Schemaなしで開きました。',
         externalReading: '外部の編集内容を読み込んでいます…', externalImported: '外部編集を取り込みました。ファイルを保存してください。',
@@ -176,6 +179,8 @@ type TextFileOptions = {
     limit: number;
     readHandle(): Promise<FileSystemFileHandle>;
     readBaseline?(): Promise<FileBaseline | null>;
+    /** Opens working copies through the host application instead of the loopback companion. */
+    externalEditor?: ExternalEditorPort;
     /** Reads another text file of the project folder, for the JSON Schema of a YAML file. */
     readProjectText?(path: string): Promise<string>;
     close(): void;
@@ -287,7 +292,7 @@ export function mountTextFile(parent: HTMLElement, options: TextFileOptions) {
     const saveButton = button(message.save, () => void save(), 'M4 3h13l4 4v14H3V3h1M7 3v6h10V3M7 21v-8h10v8');
     const externalButton = button(message.external, () => void openExternal(), 'M14 3h7v7M21 3l-11 11M11 5H3v16h16v-8');
     externalButton.disabled = true;
-    externalButton.title = message.externalUnavailable;
+    externalButton.title = options.externalEditor ? message.externalUnsupported : message.externalUnavailable;
     // A lock on this tab only, not a modal: the rest of the Editor stays usable while the file is open in VSCode.
     // It has no × and ignores Esc, since leaving must say whether to import the edits.
     const overlay = element('div', 'twpf-external-overlay');

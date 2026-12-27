@@ -1,7 +1,7 @@
 import {EditorView} from '@codemirror/view';
 import {mountTextFile} from '../src/text-file-editor.ts';
 
-globalThis.mountFile = async ({content, locale = 'ja', path = 'project.source.json', opfs = false, projectFiles}) => {
+globalThis.mountFile = async ({content, locale = 'ja', path = 'project.source.json', opfs = false, projectFiles, hostEditor}) => {
     globalThis.fileSession?.dispose();
     let saved = content;
     const handle = {
@@ -25,6 +25,13 @@ globalThis.mountFile = async ({content, locale = 'ja', path = 'project.source.js
         path, extension: path.split('.').pop(), content, locale, limit: 4 * 1024 * 1024,
         readHandle: async () => actualHandle ?? handle,
         readBaseline: async () => ({branch: 'main', head: 'abc12345', bytes: new TextEncoder().encode(content)}),
+        externalEditor: hostEditor && {
+            config: async () => ({available: true, editor: 'VSCode', maxSourceBytes: 4 * 1024 * 1024}),
+            open: async input => {globalThis.hostCalls = [['open', input]]; globalThis.hostSource = input.source; return {id: 'b'.repeat(32)};},
+            reopen: async id => {hostCalls.push(['reopen', id]);},
+            read: async id => {hostCalls.push(['read', id]); return {source: hostSource, revision: 2};},
+            close: async id => {hostCalls.push(['close', id]);}
+        },
         readProjectText: projectFiles && (async file => {
             if (!Object.hasOwn(projectFiles, file)) throw new DOMException('Missing file', 'NotFoundError');
             return projectFiles[file];

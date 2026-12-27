@@ -15,11 +15,21 @@ export type YamlSchemaLookup = {
 const settingsPath = '.vscode/settings.json';
 /** Where the companion writes the schema, seen from the working copy. */
 const workingSchema = './.twpe/schema.json';
+// The limits of the document packages, which refuse a larger schema.
 const maxSchemaBytes = 1024 * 1024;
+const maxSchemaDepth = 64;
+const maxSchemaNodes = 100000;
 const schemaComment = /^([^\S\r\n]*#[^\S\r\n]+yaml-language-server[^\S\r\n]*:[^\r\n]*?\$schema=)(\S+)/mu;
 const isObject = (value: unknown): value is JsonObject => typeof value === 'object' && value !== null && !Array.isArray(value);
 // Two letters or more, so that a Windows drive is not taken for a scheme.
 const isURL = (reference: string) => /^[a-z][a-z\d+.-]+:/iu.test(reference);
+
+function withinLimits(schema: JsonObject): boolean {
+    let nodes = 0;
+    const visit = (value: unknown, depth: number): boolean => ++nodes <= maxSchemaNodes && depth <= maxSchemaDepth &&
+        (typeof value !== 'object' || value === null || Object.values(value).every(child => visit(child, depth + 1)));
+    return visit(schema, 0);
+}
 
 /** Settings files may hold comments and trailing commas. Strings are matched first, so their content is kept. */
 export function parseSettings(text: string): unknown {
@@ -102,7 +112,7 @@ export async function findYamlSchema(path: string, source: string,
         if (!file) throw new Error('The schema is outside the project folder.');
         const text = await readText(file);
         const schema: unknown = JSON.parse(text.replace(/^\uFEFF/u, ''));
-        if (!isObject(schema) || new TextEncoder().encode(JSON.stringify({id: file, schema})).byteLength > maxSchemaBytes) {
+        if (!isObject(schema) || !withinLimits(schema) || new TextEncoder().encode(JSON.stringify({id: file, schema})).byteLength > maxSchemaBytes) {
             throw new Error('The schema is not a JSON object within the size limit.');
         }
         const found = {id: file, schema};
