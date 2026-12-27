@@ -128,6 +128,11 @@ export function createFilePreview(directory: FileSystemDirectoryHandle, document
                 textSession = mountTextFile(panel, {
                     path, extension, content, locale, limit: textLimit, readHandle, close,
                     readBaseline: readBaseline && (() => readBaseline(directory, path, textLimit)),
+                    readProjectText: async file => {
+                        const found = await (await fileAt(directory, file)).getFile();
+                        if (found.size > textLimit) throw new Error('The file exceeds the text limit.');
+                        return found.text();
+                    },
                     hostSaveShortcut: Boolean(onSaveAvailable), onDirtyChange: onSaveAvailable
                 });
                 status.remove();

@@ -164,6 +164,20 @@ TurboWarp Plus Editor は、ブロックパレットの設定を画面状態（`
 
 実際の補助プロセスと OPFS を使う結合検証は、`TWPF_COMPANION_HOST` に文書エディターの `node/host.ts` の絶対パスを指定して同じコマンドを実行します。VSCode の起動はテスト用の関数に差し替え、OS の画面を表示せず、JSON と Markdown の作業コピーの読み書き・タブの無効化・取り込み・OPFS への保存を確認します。
 
+### YAML の JSON Schema
+
+作品フォルダの YAML を「VSCodeで編集」で開くと、フォルダが指定する JSON Schema による補完・検証・説明が使えます。指定は VSCode の YAML 拡張と同じ書き方なので、フォルダを VSCode で直接開いても同じ設定が効きます。上のものを優先します。
+
+1. ファイルのコメント: `# yaml-language-server: $schema=../schema/item.schema.json`（パスはそのファイルから）
+2. `.vscode/settings.json` の `yaml.schemas`: `{"yaml.schemas": {"./schema/item.schema.json": ["data/*.yaml"]}}`（パスは作品フォルダから。`settings.json` のコメントと末尾のカンマも読めます）
+
+- スキーマは、作品フォルダの中にある 1 MiB までの JSON か、URL で指定します。URL は VSCode が取得します。作品フォルダの外のファイルは読みません。
+- スキーマを読めないときは、その名前を編集中の枠に表示し、スキーマなしで開きます。
+- コメントで指定したパスは、作業コピーの中だけ `./.twpe/schema.json` に変わり、取り込むと元に戻ります。
+- 渡すスキーマは1つです。`yaml.schemas` の複数の項目に当てはまるときは最初の項目を使います。1つのファイルに複数のスキーマのコメントがあるときは、最初のものだけを扱います。別のファイルへの相対 `$ref` は解決できません。
+
+切り戻す場合は、この変更を revert して再ビルドします。
+
 ## 外部変更
 
 ホストが `host.blockReload` を渡すと、表示中は 2 秒ごと、ウィンドウにフォーカスが戻ったとき、ブラウザーが対応していれば `FileSystemObserver` の通知で、開いているフォルダを確認します。Editor の外でフォルダが変わると通知を表示します。
