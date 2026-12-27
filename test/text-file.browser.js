@@ -369,6 +369,29 @@ test('YAML opens in VSCode with the schema its project folder names', async t =>
     assert.deepEqual(external.opened, {source: yaml, sourceName: 'item.yaml', format: 'yaml'});
 });
 
+test('a host application opens the working copy without the companion', async t => {
+    const page = await open(t);
+    const yaml = '# yaml-language-server: $schema=./item.json\ntitle: a\n';
+    await page.evaluate(args => mountFile(args), {path: 'item.yaml', content: yaml, projectFiles: {'item.json': '{}'}, hostEditor: true});
+    const button = page.getByRole('button', {name: 'VSCodeで編集', exact: true});
+    await button.click();
+    const dialog = page.getByRole('dialog', {name: 'VSCodeで編集中', exact: true});
+    await expect(dialog.getByRole('button', {name: '終了して取り込む', exact: true})).toBeEnabled();
+    await page.evaluate(() => {hostSource = hostSource.replace('title: a', 'title: b');});
+    await dialog.getByRole('button', {name: '終了して取り込む', exact: true}).click();
+    await expect(dialog).toBeHidden();
+    await page.getByRole('button', {name: 'ファイルを保存', exact: true}).click();
+    await expect(page.locator('.twpf-file-snackbar')).toHaveText('保存しました');
+    assert.equal(await page.evaluate(() => readSaved()), yaml.replace('title: a', 'title: b'));
+    assert.deepEqual(await page.evaluate(() => hostCalls), [['open', {source: yaml.replace('./item.json', './.twpe/schema.json'),
+        sourceName: 'item.yaml', format: 'yaml', schema: {id: 'item.json', schema: {}}}], ['read', 'b'.repeat(32)], ['close', 'b'.repeat(32)]]);
+
+    // This host names no formats, so only YAML and JSON are offered.
+    await page.evaluate(() => mountFile({path: 'README.md', content: '# Text', hostEditor: true}));
+    await expect(button).toBeDisabled();
+    await expect(button).toHaveAttribute('title', 'このファイルは、ここからVSCodeで編集できません。');
+});
+
 test('a schema the companion refuses does not stop the file from opening', async t => {
     const external = {refuseSchema: true};
     const page = await open(t, 'en', {external, allowedErrors: /400 \(Bad Request\)/u});
