@@ -72,7 +72,7 @@ async function fileAt(directory: FileSystemDirectoryHandle, path: string): Promi
 
 export function createFilePreview(directory: FileSystemDirectoryHandle, documentId: string,
     {name, path}: {name: string; path: string}, locale: string, readBaseline?: ReadFileBaseline,
-    externalEditor?: ExternalEditorPort): FilePreviewRequest {
+    externalEditor?: ExternalEditorPort, onFileAdded?: () => void): FilePreviewRequest {
     return {
         reference: {providerId: 'turbowarp-plus-project-folder', documentId},
         filename: name,
@@ -114,7 +114,7 @@ export function createFilePreview(directory: FileSystemDirectoryHandle, document
                 status.remove();
                 button.remove();
                 mediaSession = mountMediaFile(panel, {directory, path, name, bytes: new Uint8Array(bytes), locale, readHandle, close,
-                    onDirtyChange: onSaveAvailable});
+                    onDirtyChange: onSaveAvailable, onFileAdded});
                 onSaveAvailable?.();
             };
             const load = async () => {

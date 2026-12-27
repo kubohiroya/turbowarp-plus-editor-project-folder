@@ -244,3 +244,19 @@ test('Open on the device shows the error dialog for a folder that is not a proje
     assert.equal(session.root, plain);
     assert.deepEqual(notified, []);
 });
+
+test('views of the open folder hear of an added file, also while the folder is busy', async t => {
+    const {vm, session} = mountFolder(t);
+    const plain = folder('plain', files);
+    assert.equal(await session.openDirectory(plain, () => true), 'opened');
+    let followed;
+    let notified = 0;
+    t.after(followProjectFolder(vm, folder => {followed = folder; notified++;}));
+    notified = 0;
+    await followed.mutate(plain, async () => {
+        followed.fileAdded(plain);
+        assert.equal(notified, 1);
+        followed.fileAdded(folder('other', files));
+        assert.equal(notified, 1, 'a folder that is no longer open changes nothing');
+    });
+});

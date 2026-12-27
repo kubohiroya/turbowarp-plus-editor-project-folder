@@ -9,6 +9,7 @@ const redSquare = '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="1
 
 async function open(t) {
     const [{output}] = await build({configFile: false, logLevel: 'silent', root: fileURLToPath(new URL('..', import.meta.url)),
+        define: {'process.env.NODE_ENV': '"development"'},
         build: {write: false, minify: false, target: 'es2017',
             rolldownOptions: {treeshake: {moduleSideEffects: id => !id.includes('/@kubohiroya/turbowarp-plus-editor-windows/')}},
             lib: {entry: fileURLToPath(new URL('./media-file-page.js', import.meta.url)), formats: ['es'], fileName: () => 'harness.js'}}});
@@ -98,6 +99,21 @@ test('a project asset is saved beside the assets folder, and again into the same
     // Any other file in the assets folder would keep the project from opening.
     assert.deepEqual(await page.evaluate(() => Promise.all([listFiles('assets'), listFiles()])), [[name], [name]]);
     assert.equal(await text(page, `assets/${name}`), source);
+});
+
+test('a copy appears in the folder it was saved to', async t => {
+    const page = await open(t);
+    const name = `${'a'.repeat(32)}.svg`;
+    await page.evaluate(async ([name, source]) => {await writeFile(`assets/${name}`, source); await openFolder();}, [name, redSquare]);
+    const row = name => page.getByRole('treeitem').filter({hasText: name});
+    await row('assets').click();
+    await row(name).click();
+    await button(page, '編集').click();
+    await deleteShape(page);
+    await expect(row(name)).toHaveCount(1);
+    await button(page, '別名で保存').click();
+    await expect(row(name)).toHaveCount(2);
+    await expect(row('assets')).toHaveAttribute('aria-expanded', 'true');
 });
 
 test('only files with an editor offer editing', async t => {

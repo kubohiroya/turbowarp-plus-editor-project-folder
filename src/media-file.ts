@@ -33,6 +33,8 @@ type MediaFileOptions = {
     readHandle(): Promise<FileSystemFileHandle>;
     close(): void;
     onDirtyChange?(): void;
+    /** Called after a new file has been added to the folder. */
+    onFileAdded?(): void;
 };
 
 /** Edits a bitmap, SVG or sound file of the folder. */
@@ -87,6 +89,7 @@ export function mountMediaFile(parent: HTMLElement, options: MediaFileOptions) {
         const free = await unusedName(destination, name, 'file');
         await copyExplorerFile(destination, new File([bytes], free), guard);
         copies = true;
+        options.onFileAdded?.();
         target = {name: free, open: () => destination.getFileHandle(free), bytes};
         return free;
     };

@@ -1197,7 +1197,8 @@ function FolderView({vm, locale = 'en', marks: followMarks, fileStatuses: follow
             mutate={operation => folder.mutate(directory, operation)} isCurrent={() => folder.directory === directory}
             git={git?.directory === directory ? git.actions : undefined}
             onOpen={openFile && (entry => {
-                const request = createFilePreview(directory, `${keyFor(directory)}/${entry.path}`, entry, locale, readBaseline, externalEditor);
+                const request = createFilePreview(directory, `${keyFor(directory)}/${entry.path}`, entry, locale, readBaseline, externalEditor,
+                    () => folder.fileAdded(directory));
                 setUnavailable(openFile(request) ? undefined : directory);
             })} />
         {unavailable === directory && <p className={`${prefix}-status ${prefix}-unavailable`} role="status">{message.unavailable}</p>}
