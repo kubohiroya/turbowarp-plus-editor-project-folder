@@ -442,6 +442,33 @@ test('gives files to the computer by dragging, exporting and opening', async t =
     })).toBe('notes\0data');
 });
 
+test('keeps a failure in sight below a list longer than its panel', async t => {
+    const page = await open(t, {withFolder: false});
+    await page.evaluate(async () => {
+        const directory = await navigator.storage.getDirectory();
+        for (let index = 0; index < 40; index++) await directory.getFileHandle(`z${index}.txt`, {create: true});
+        await directory.getFileHandle('app.js', {create: true});
+        await window.renderWritableExplorer();
+        Object.assign(document.getElementById('root').style, {height: '300px', overflow: 'auto'});
+    });
+    const row = path => page.locator(`[data-path="${path}"]`);
+    await row('app.js').click({button: 'right'});
+    await page.getByRole('menuitem', {name: '既定のアプリで開く', exact: true}).click();
+    const alert = page.getByRole('alert');
+    await expect(alert).toBeVisible();
+    const places = () => page.evaluate(() => {
+        const root = document.getElementById('root');
+        const {top, bottom, left} = document.querySelector('[role="alert"]').getBoundingClientRect();
+        const seen = document.elementFromPoint(left + 10, (top + bottom) / 2)?.getAttribute('role');
+        return {scroll: root.scrollTop, gap: Math.round(root.getBoundingClientRect().bottom - bottom), seen};
+    });
+    assert.deepEqual(await places(), {scroll: 0, gap: 0, seen: 'alert'});
+    // At the end of the list the message stands after the last row instead of over it.
+    await page.evaluate(() => document.getElementById('root').scrollTo(0, 1e6));
+    const last = await row('z9.txt').boundingBox();
+    assert.ok(last.y + last.height <= (await alert.boundingBox()).y + 1);
+});
+
 test('copies folders and files dropped from the computer, with every level of the folder', async t => {
     const page = await open(t, {withFolder: false});
     await page.evaluate(() => window.renderWritableExplorer());

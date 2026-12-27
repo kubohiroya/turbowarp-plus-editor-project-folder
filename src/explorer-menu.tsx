@@ -59,6 +59,10 @@ font:inherit;cursor:pointer;border-radius:3px}
 display:flex;align-items:center;gap:.4em;max-width:18em;white-space:nowrap;padding:.3em .5em;
 border:1px solid GrayText;border-radius:4px;background:Canvas;color:CanvasText;box-shadow:0 2px 8px #0004}
 .twpf-explorer-feedback{white-space:pre-wrap;overflow-wrap:anywhere;padding:.25em .5em}
+/* Kept in sight below a list longer than its panel. */
+.twpf-explorer-feedback,.twpf-explorer-unavailable{position:sticky;bottom:0;z-index:1;
+background:var(--ui-primary,Canvas);color:var(--text-primary,CanvasText)}
+.twpf-explorer-unavailable{opacity:1}
 `;
 
 export function ExplorerMenu({anchor, label, actions, close}: {
