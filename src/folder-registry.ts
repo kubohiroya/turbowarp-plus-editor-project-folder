@@ -14,6 +14,8 @@ export interface FollowedFolder {
     /** Asks for a folder and opens it, as the File menu's Open Folder… does. */
     open(locale: string): void;
     mutate(directory: FileSystemDirectoryHandle, operation: ExplorerMutation): Promise<void>;
+    /** Has the views of `directory` read it again after a file tab added a file, also while the folder is busy. */
+    fileAdded(directory: FileSystemDirectoryHandle): void;
 }
 const folders = new WeakMap<object, FollowedFolder>();
 // Views rendered before the folder is mounted, or after it is disposed, wait for the VM's folder here.

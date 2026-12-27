@@ -721,6 +721,9 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
         get directory() {return current?.source.directory ?? null;},
         /** The folder the user chose: `directory` itself, unless a host gave another one to `openDirectory`. */
         get root() {return current?.root ?? null;},
+        fileAdded(directory: FileSystemDirectoryHandle) {
+            if (current?.source.directory === directory) notify();
+        },
         async mutate(directory: FileSystemDirectoryHandle, operation: (guard: () => void) => Promise<void>) {
             const session = current;
             if (!session || busy || session.source.directory !== directory) throw new FolderError('conflict');

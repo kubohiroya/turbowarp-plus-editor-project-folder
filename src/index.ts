@@ -469,7 +469,8 @@ export function mountProjectFolder({vm, document, host, locale = 'en', autoReloa
         subscribeEdits: listener => session.subscribeEdits(listener),
         unsavedPaths: () => session.unsavedPaths(),
         open: locale => menu.open(locale),
-        mutate: (directory, operation) => session.mutate(directory, operation).finally(renderReload)
+        mutate: (directory, operation) => session.mutate(directory, operation).finally(renderReload),
+        fileAdded: directory => session.fileAdded(directory)
     });
     return {
         /**
