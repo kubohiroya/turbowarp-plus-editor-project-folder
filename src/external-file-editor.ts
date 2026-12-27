@@ -1,6 +1,18 @@
-type Session = {id: string};
+import {findYamlSchema, type YamlSchemaLookup} from './yaml-schema.js';
 
-export async function connectExternalFileEditor(browser: Window, filename: string, extension: string, limit: number) {
+type Session = {id: string; restore(source: string): string};
+
+export type ExternalFileOptions = {
+    /** The path from the project folder. */
+    path: string;
+    extension: string;
+    limit: number;
+    /** Reads another text file of the project folder; without it, YAML opens without a schema. */
+    readProjectText?(path: string): Promise<string>;
+};
+
+export async function connectExternalFileEditor(browser: Window,
+    {path: filePath, extension, limit, readProjectText}: ExternalFileOptions) {
     // The existing companion serves its authenticated API on the same loopback origin as the Editor.
     if (!['127.0.0.1', 'localhost', '[::1]'].includes(browser.location.hostname) || browser.location.protocol !== 'http:') return null;
     const prefix = '/__twpe_yaml';
@@ -22,7 +34,10 @@ export async function connectExternalFileEditor(browser: Window, filename: strin
             headers: {'X-TWPE-Yaml-Token': config.token, ...(body ? {'Content-Type': 'application/json'} : {})},
             ...(body ? {body: JSON.stringify(body)} : {})
         });
-        if (!response.ok) throw new Error('External editor request failed.');
+        if (!response.ok) {
+            const {code} = await response.json().catch(() => ({}));
+            throw Object.assign(new Error('External editor request failed.'), {code});
+        }
         return response.json();
     };
     const checkSource = (source: unknown): string => {
@@ -37,21 +52,40 @@ export async function connectExternalFileEditor(browser: Window, filename: strin
     };
     return {
         get active() {return Boolean(session);},
-        async open(source: string) {
+        /** Resolves to the schema file that could not be used, if the project folder names one. */
+        async open(source: string): Promise<string | undefined> {
             if (closed) return;
             if (session) {
                 await request(`/sessions/${session.id}`, 'POST');
                 return;
             }
-            const created = await request('/sessions', 'POST', {source: checkSource(source), sourceName: filename, format});
+            const plain: YamlSchemaLookup = {source: checkSource(source), restore: edited => edited};
+            const lookup = format === 'yaml' && readProjectText ? await findYamlSchema(filePath, source, readProjectText) : plain;
+            if (closed) return;
+            let {source: working, restore, schema, failed} = lookup;
+            const create = () => request('/sessions', 'POST',
+                {source: checkSource(working), sourceName: filePath.split('/').pop(), format, ...(schema && {schema})});
+            let created;
+            try {
+                created = await create();
+            } catch (error) {
+                // The companion refuses a schema before it opens anything, so the file can still open without it.
+                if (!schema || (error as {code?: unknown}).code !== 'INVALID_SCHEMA') throw error;
+                failed = schema.id;
+                schema = undefined;
+                ({source: working, restore} = plain);
+                created = await create();
+            }
             if (!/^[a-f0-9]{32}$/u.test(created?.id)) throw new Error('Invalid external editor session.');
             if (closed) {endSession(created.id); return;}
-            session = {id: created.id};
+            session = {id: created.id, restore};
+            return failed;
         },
         async read() {
             if (closed || !session) throw new Error('No external editor session.');
-            const saved = await request(`/sessions/${session.id}`);
-            return checkSource(saved.source);
+            const {id, restore} = session;
+            const saved = await request(`/sessions/${id}`);
+            return checkSource(restore(checkSource(saved.source)));
         },
         end,
         close() {closed = true; end();}

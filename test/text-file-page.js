@@ -1,7 +1,7 @@
 import {EditorView} from '@codemirror/view';
 import {mountTextFile} from '../src/text-file-editor.ts';
 
-globalThis.mountFile = async ({content, locale = 'ja', path = 'project.source.json', opfs = false}) => {
+globalThis.mountFile = async ({content, locale = 'ja', path = 'project.source.json', opfs = false, projectFiles}) => {
     globalThis.fileSession?.dispose();
     let saved = content;
     const handle = {
@@ -25,6 +25,10 @@ globalThis.mountFile = async ({content, locale = 'ja', path = 'project.source.js
         path, extension: path.split('.').pop(), content, locale, limit: 4 * 1024 * 1024,
         readHandle: async () => actualHandle ?? handle,
         readBaseline: async () => ({branch: 'main', head: 'abc12345', bytes: new TextEncoder().encode(content)}),
+        readProjectText: projectFiles && (async file => {
+            if (!Object.hasOwn(projectFiles, file)) throw new DOMException('Missing file', 'NotFoundError');
+            return projectFiles[file];
+        }),
         close() {globalThis.closedTabs = (globalThis.closedTabs ?? 0) + 1;}
     });
     globalThis.readSaved = async () => actualHandle ? (await actualHandle.getFile()).text() : saved;

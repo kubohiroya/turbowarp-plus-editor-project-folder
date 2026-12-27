@@ -159,6 +159,20 @@ A text file of the project folder opens in an existing work tab and is edited th
 
 To roll back, revert this UI change and rebuild the package and the Editor. There is no file format change or data migration. `node --test test/text-file.browser.js` runs the headless checks. For the integration check with the real companion and OPFS, set `TWPF_COMPANION_HOST` to the absolute path of the document editor's `node/host.ts` and run the same command; it replaces the VSCode launch, shows no OS window, and checks reading and writing JSON and Markdown working copies, locking the tab, importing and saving to OPFS.
 
+### JSON Schema for YAML
+
+When you open a YAML file of the project folder with **Edit in VSCode**, completion, validation and descriptions come from the JSON Schema the folder names. The notation is that of VSCode's YAML extension, so the same settings work when you open the folder in VSCode directly. The first one found is used.
+
+1. A comment in the file: `# yaml-language-server: $schema=../schema/item.schema.json` (relative to that file)
+2. `yaml.schemas` in `.vscode/settings.json`: `{"yaml.schemas": {"./schema/item.schema.json": ["data/*.yaml"]}}` (relative to the project folder; comments and trailing commas in `settings.json` are accepted)
+
+- The schema is a JSON file of up to 1 MiB inside the project folder, or a URL, which VSCode fetches. Files outside the project folder are not read.
+- When the schema cannot be read, the editing frame names it and the file opens without a schema.
+- The path in a comment becomes `./.twpe/schema.json` in the working copy only, and is put back when you import the edits.
+- One schema is passed. When several `yaml.schemas` entries match, the first is used; when a file has several schema comments, only the first is handled. Relative `$ref`s to other files cannot be resolved.
+
+To roll back, revert this change and rebuild.
+
 ## External changes
 
 When the host passes `host.blockReload`, the package checks the open folder every two seconds while the page is visible, when the window regains focus, and on `FileSystemObserver` notifications where the browser supports them. A notice appears when the folder changed outside the Editor.

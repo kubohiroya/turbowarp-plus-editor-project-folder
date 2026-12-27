@@ -126,6 +126,7 @@ const messages = {
         externalTitle: 'Editing in VSCode', cancelExternal: 'Finish without importing',
         externalUnavailable: 'Open Plus Editor through the local companion to edit this file in VSCode.',
         externalOpening: 'Opening VSCode…', externalHint: 'Save in VSCode, then choose “Finish and import edits”. This tab stays locked until you finish.',
+        externalNoSchema: 'Opened without a JSON Schema, because “$” could not be used.',
         externalReading: 'Reading external edits…', externalImported: 'External edits imported. Save the file to keep them.',
         externalFailed: 'External editing failed. Your edits are still here. Check the local companion and try again.',
         externalReplace: 'This tab has also changed. Replace its current content with the file saved in VSCode?',
@@ -148,6 +149,7 @@ const messages = {
         externalTitle: 'VSCodeで編集中', cancelExternal: '取り込まずに終了',
         externalUnavailable: 'VSCodeで編集するには、ローカル連携からPlus Editorを開いてください。',
         externalOpening: 'VSCodeを開いています…', externalHint: 'VSCodeで保存後、「終了して取り込む」を押してください。終了までこのタブの操作はできません。',
+        externalNoSchema: '「$」を利用できないため、JSON Schemaなしで開きました。',
         externalReading: '外部の編集内容を読み込んでいます…', externalImported: '外部編集を取り込みました。ファイルを保存してください。',
         externalFailed: '外部編集を利用できませんでした。編集内容は保持しています。ローカル連携を確認して再試行してください。',
         externalReplace: 'この画面にも変更があります。VSCodeで保存した内容で、この画面の内容を置き換えますか？',
@@ -174,6 +176,8 @@ type TextFileOptions = {
     limit: number;
     readHandle(): Promise<FileSystemFileHandle>;
     readBaseline?(): Promise<FileBaseline | null>;
+    /** Reads another text file of the project folder, for the JSON Schema of a YAML file. */
+    readProjectText?(path: string): Promise<string>;
     close(): void;
     hostSaveShortcut?: boolean;
     onDirtyChange?(): void;
@@ -268,6 +272,7 @@ export function mountTextFile(parent: HTMLElement, options: TextFileOptions) {
     let externalLocked = false;
     let externalEditor: Awaited<ReturnType<typeof connectExternalFileEditor>> = null;
     let externalOriginal: string | undefined;
+    let externalHint = message.externalHint;
     let disposed = false;
     let closing = false;
     let comparison: boolean | undefined;
@@ -386,11 +391,15 @@ export function mountTextFile(parent: HTMLElement, options: TextFileOptions) {
         const initial = serialize();
         const reopening = externalEditor.active;
         try {
-            await externalEditor.open(initial);
+            const failedSchema = await externalEditor.open(initial);
             if (disposed) return;
-            if (!reopening) externalOriginal = initial;
-            externalStatus.textContent = message.externalHint;
-            updateSaveState(message.externalHint);
+            if (!reopening) {
+                externalOriginal = initial;
+                externalHint = message.externalHint +
+                    (failedSchema ? ` ${message.externalNoSchema.replace('$', () => failedSchema)}` : '');
+            }
+            externalStatus.textContent = externalHint;
+            updateSaveState(externalHint);
             importButton.focus();
         } catch {
             if (!disposed) {
@@ -421,7 +430,7 @@ export function mountTextFile(parent: HTMLElement, options: TextFileOptions) {
             }
             if (beforeRead !== externalOriginal && source !== beforeRead && !await ask({title: message.externalReplaceTitle,
                 message: message.externalReplace, confirmLabel: message.externalReplaceConfirm, destructive: true})) {
-                if (!disposed) externalStatus.textContent = message.externalHint;
+                if (!disposed) externalStatus.textContent = externalHint;
                 return disposed ? undefined : updateSaveState();
             }
             if (disposed) return;
@@ -595,7 +604,7 @@ export function mountTextFile(parent: HTMLElement, options: TextFileOptions) {
     browser?.addEventListener('beforeunload', beforeUnload);
     showDiff(false);
     updateSaveState();
-    if (browser) void connectExternalFileEditor(browser, options.path.split('/').pop()!, options.extension, options.limit)
+    if (browser) void connectExternalFileEditor(browser, options)
         .then(editor => {
             if (disposed) {editor?.close(); return;}
             externalEditor = editor;

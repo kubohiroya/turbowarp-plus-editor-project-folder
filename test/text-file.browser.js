@@ -9,7 +9,7 @@ import {build} from 'vite';
 
 const content = JSON.stringify({targets: Array.from({length: 500}, (_, i) => ({name: `Sprite ${i}`, x: i}))}, null, 2);
 
-async function open(t, locale = 'ja', {external, opfs = false, realCompanion} = {}) {
+async function open(t, locale = 'ja', {external, opfs = false, realCompanion, allowedErrors} = {}) {
     const output = await mkdtemp(path.join(tmpdir(), 'twpf-text-'));
     t.after(() => rm(output, {recursive: true, force: true}));
     await build({configFile: false, logLevel: 'silent',
@@ -42,7 +42,7 @@ async function open(t, locale = 'ja', {external, opfs = false, realCompanion} = 
     const page = await browser.newPage({viewport: {width: 900, height: 600}});
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
-    page.on('console', message => {if (message.type() === 'error') errors.push(message.text());});
+    page.on('console', message => {if (message.type() === 'error' && !allowedErrors?.test(message.text())) errors.push(message.text());});
     t.after(() => assert.deepEqual(errors, []));
     if (!realCompanion) await page.route('http://localhost:41017/**', route => {
         const request = route.request();
@@ -55,6 +55,10 @@ async function open(t, locale = 'ja', {external, opfs = false, realCompanion} = 
             assert.equal(request.headers()['x-twpe-yaml-token'], 'test-session-token');
             if (pathname.endsWith('/sessions')) {
                 external.opened = request.postDataJSON();
+                if (external.refuseSchema && external.opened.schema) {
+                    external.refused = external.opened.schema;
+                    return route.fulfill({status: 400, json: {code: 'INVALID_SCHEMA'}});
+                }
                 external.source = external.opened.source;
                 return json({id: 'a'.repeat(32)});
             }
@@ -217,6 +221,44 @@ test('external editing locks normal and diff views and imports into the unsaved 
     assert.equal(await page.evaluate(() => readSaved()), external.source);
     await expect(page.getByRole('button', {name: 'ファイルを保存', exact: true})).toBeDisabled();
     await expect.poll(() => external.closed).toBe(1);
+});
+
+test('YAML opens in VSCode with the schema its project folder names', async t => {
+    const external = {};
+    const page = await open(t, 'ja', {external});
+    const schema = {type: 'object'};
+    const yaml = '# yaml-language-server: $schema=../schema/item.json\ntitle: a\n';
+    const start = async projectFiles => {
+        await page.evaluate(args => mountFile(args), {path: 'data/item.yaml', content: yaml, projectFiles});
+        await page.getByRole('button', {name: 'VSCodeで編集', exact: true}).click();
+        await expect(page.getByRole('button', {name: '終了して取り込む', exact: true})).toBeEnabled();
+    };
+    const dialog = page.getByRole('dialog', {name: 'VSCodeで編集中', exact: true});
+    await start({'schema/item.json': JSON.stringify(schema)});
+    assert.deepEqual(external.opened, {source: yaml.replace('../schema/item.json', './.twpe/schema.json'),
+        sourceName: 'item.yaml', format: 'yaml', schema: {id: 'schema/item.json', schema}});
+    await expect(dialog).not.toContainText('JSON Schemaなし');
+    external.source = external.source.replace('title: a', 'title: b');
+    await dialog.getByRole('button', {name: '終了して取り込む', exact: true}).click();
+    await expect(dialog).toBeHidden();
+    await page.getByRole('button', {name: 'ファイルを保存', exact: true}).click();
+    await expect(page.locator('.twpf-file-snackbar')).toHaveText('保存しました');
+    assert.equal(await page.evaluate(() => readSaved()), yaml.replace('title: a', 'title: b'));
+
+    await start({});
+    await expect(dialog).toContainText('「../schema/item.json」を利用できないため、JSON Schemaなしで開きました。');
+    assert.deepEqual(external.opened, {source: yaml, sourceName: 'item.yaml', format: 'yaml'});
+});
+
+test('a schema the companion refuses does not stop the file from opening', async t => {
+    const external = {refuseSchema: true};
+    const page = await open(t, 'en', {external, allowedErrors: /400 \(Bad Request\)/u});
+    const yaml = '# yaml-language-server: $schema=./item.json\n';
+    await page.evaluate(args => mountFile(args), {path: 'item.yaml', content: yaml, locale: 'en', projectFiles: {'item.json': '{}'}});
+    await page.getByRole('button', {name: 'Edit in VSCode', exact: true}).click();
+    await expect(page.getByRole('dialog', {name: 'Editing in VSCode', exact: true})).toContainText('“item.json” could not be used');
+    assert.deepEqual(external.refused, {id: 'item.json', schema: {}});
+    assert.deepEqual(external.opened, {source: yaml, sourceName: 'item.yaml', format: 'yaml'});
 });
 
 test('invalid external text keeps the tab locked until the user finishes without importing', async t => {
