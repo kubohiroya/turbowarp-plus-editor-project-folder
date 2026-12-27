@@ -25,10 +25,11 @@ const engines = [
 for (const [name, launch, withoutPicker, browserStorage] of engines) {
     test(`${name}: reopen registered project IDs in a new tab without resolving or creating folders`, async t => {
         const temp = await mkdtemp(path.join(tmpdir(), 'twpf-project-id-'));
-        t.after(() => rm(temp, {recursive: true, force: true}));
         const server = await serveEditorRuntime({script: fileURLToPath(new URL('./browser-projects-page.js', import.meta.url))});
         const context = await launch(path.join(temp, 'profile'));
-        t.after(async () => {await context.close(); await context.browser()?.close(); await server.close();});
+        // The profile goes last: WebKit writes to it until it is closed, and a failed hook skips the ones after it.
+        t.after(async () => {await context.close(); await context.browser()?.close(); await server.close();
+            await rm(temp, {recursive: true, force: true});});
         const first = context.pages()[0] ?? await context.newPage();
         const errors = [];
         first.on('pageerror', error => errors.push(error.message));
