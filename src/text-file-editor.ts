@@ -9,11 +9,14 @@ import {xml} from '@codemirror/lang-xml';
 import {yaml} from '@codemirror/lang-yaml';
 import {HighlightStyle, StreamLanguage, syntaxHighlighting} from '@codemirror/language';
 import {shell} from '@codemirror/legacy-modes/mode/shell';
-import {MergeView} from '@codemirror/merge';
+import {diff as compareText, MergeView} from '@codemirror/merge';
+import {closeSearchPanel, openSearchPanel} from '@codemirror/search';
 import {Compartment, EditorState} from '@codemirror/state';
 import {drawSelection, EditorView, highlightActiveLine, highlightSpecialChars, keymap, lineNumbers} from '@codemirror/view';
 import {tags} from '@lezer/highlight';
 import type {FileBaseline} from './file-preview.js';
+import {detectIndentUnit, textEditing} from './text-editing.js';
+import {canFormat, loadFormatter} from './text-format.js';
 import {textMinimap} from './text-minimap.js';
 import {connectExternalFileEditor} from './external-file-editor.js';
 import type {ExternalEditorPort} from './external-file-editor.js';
@@ -55,8 +58,14 @@ const highlighting = syntaxHighlighting(HighlightStyle.define([
     {tag: [tags.comment, tags.quote], class: 'twpf-syntax-comment'},
     {tag: [tags.keyword, tags.bool, tags.null, tags.meta], class: 'twpf-syntax-keyword'},
     {tag: [tags.string, tags.regexp], class: 'twpf-syntax-string'},
-    {tag: [tags.propertyName, tags.attributeName, tags.tagName, tags.heading], class: 'twpf-syntax-name'},
-    {tag: [tags.number, tags.atom, tags.literal], class: 'twpf-syntax-number'}
+    {tag: [tags.propertyName, tags.attributeName, tags.tagName], class: 'twpf-syntax-name'},
+    {tag: [tags.number, tags.atom, tags.literal], class: 'twpf-syntax-number'},
+    {tag: [tags.function(tags.variableName), tags.function(tags.propertyName), tags.link, tags.url],
+        class: 'twpf-syntax-function'},
+    {tag: [tags.typeName, tags.className, tags.namespace], class: 'twpf-syntax-type'},
+    {tag: tags.heading, class: 'twpf-syntax-name twpf-syntax-strong'},
+    {tag: tags.strong, class: 'twpf-syntax-strong'},
+    {tag: tags.emphasis, class: 'twpf-syntax-emphasis'}
 ]));
 
 const styles = `
@@ -113,11 +122,23 @@ border-bottom:1px solid var(--ui-black-transparent,rgba(128,128,128,.25))}
 .twpf-text-file .cm-gutters{background:transparent;color:inherit;border-color:rgba(128,128,128,.25);font:.78rem/1.74 monospace}
 .twpf-text-file .cm-activeLine,.twpf-text-file .cm-activeLineGutter{background:rgba(128,128,128,.12)}
 .twpf-text-file .cm-collapsedLines{color:inherit;background:rgba(128,128,128,.12);border-color:rgba(128,128,128,.24)}
+.twpf-text-file .cm-panels{z-index:3;color:inherit;background:var(--ui-primary,#fff);border-color:rgba(128,128,128,.25)}
+.twpf-text-file .cm-panels-top{padding-top:var(--twpf-toolbar-height,3.25rem)}
+.twpf-text-file .cm-panel.cm-search{padding:.35rem 2rem .35rem .7rem;font-size:.875rem}
+.twpf-text-file .cm-panel.cm-search [name=close]{top:.25rem;right:.5rem;border:0;padding:0 .35rem;font-size:1.2rem}
+.twpf-text-file .cm-panel .cm-button{background:transparent;font-size:.85em}
+.twpf-text-file .cm-panel .cm-textfield{color:inherit;background:transparent;border:1px solid rgba(128,128,128,.45);
+border-radius:.3rem;font-size:.9em;max-width:100%;box-sizing:border-box}
+.twpf-text-file .cm-foldPlaceholder{color:inherit;background:rgba(128,128,128,.12);border-color:rgba(128,128,128,.24)}
 .twpf-syntax-comment{color:light-dark(#586576,#a6b0bc)}
 .twpf-syntax-keyword{color:light-dark(#80359b,#dda7ef)}
 .twpf-syntax-string{color:light-dark(#1b6c45,#9ddaac)}
 .twpf-syntax-name{color:light-dark(#145e97,#99cfff)}
 .twpf-syntax-number{color:light-dark(#8d440e,#f0b28a)}
+.twpf-syntax-function{color:light-dark(#735600,#e8d48a)}
+.twpf-syntax-type{color:light-dark(#0b6670,#7fd8dd)}
+.twpf-syntax-strong{font-weight:bold}
+.twpf-syntax-emphasis{font-style:italic}
 `;
 
 const messages = {
@@ -135,6 +156,12 @@ const messages = {
         externalReplaceTitle: 'Import VSCode Edits', externalReplaceConfirm: 'Replace',
         externalChanged: 'This tab changed while reading. Import the external edits again to compare.',
         changes: 'Changes only', whole: 'Full file', refresh: 'Reload latest commit',
+        find: 'Find and replace', format: 'Format', formatHint: 'Format the code (Shift + Alt + F)',
+        formatRunning: 'Formatting…', formatted: 'Formatted.', formatSame: 'Already formatted.',
+        formatChanged: 'The file was edited while formatting, so it was left as it is.',
+        formatSyntax: 'The file has a syntax error and was not formatted.',
+        formatSyntaxLine: 'Line $ has a syntax error, so the file was not formatted.',
+        formatFailed: 'The formatter could not be loaded. Check the connection and try again.',
         save: 'Save file', unsaved: 'Unsaved changes', saving: 'Saving…', saved: 'Saved.',
         conflict: 'The file changed outside this tab. Your edits are still here. Reopen the file to load the current version.',
         saveFailed: 'The file could not be saved.', tooLarge: 'The text file exceeds the 4 MiB limit.',
@@ -159,6 +186,12 @@ const messages = {
         externalReplaceTitle: 'VSCodeの編集を取り込む', externalReplaceConfirm: '置き換える',
         externalChanged: '読み込み中にこの画面の内容が変わりました。もう一度取り込みを行ってください。',
         changes: '変更箇所のみ', whole: '全体', refresh: '最新コミットを読み直す',
+        find: '検索と置換', format: '整形', formatHint: 'コードを整形（Shift + Alt + F）',
+        formatRunning: '整形中…', formatted: '整形しました', formatSame: '整形済みです',
+        formatChanged: '整形中に編集されたため、整形を取りやめました。',
+        formatSyntax: '文法の誤りがあるため、整形できません。',
+        formatSyntaxLine: '$ 行目に文法の誤りがあるため、整形できません。',
+        formatFailed: '整形の機能を読み込めませんでした。接続を確認して再試行してください。',
         save: 'ファイルを保存', unsaved: '未保存の変更があります', saving: '保存中…', saved: '保存しました',
         conflict: 'ファイルがこのタブの外で変更されました。編集内容はタブに残っています。現在の内容を読むにはファイルを開き直してください。',
         saveFailed: 'ファイルを保存できませんでした。', tooLarge: 'テキストファイルの上限（4 MiB）を超えています。',
@@ -243,9 +276,9 @@ export function mountTextFile(parent: HTMLElement, options: TextFileOptions) {
         snackbarTimeout = undefined;
         setStatus(snackbar, '');
     };
-    const showSaved = () => {
+    const showSnackbar = (text: string) => {
         hideSnackbar();
-        setStatus(snackbar, message.saved);
+        setStatus(snackbar, text);
         snackbarTimeout = browser?.setTimeout(hideSnackbar, 4000);
     };
     const editPane = element('div', 'twpf-file-edit');
@@ -273,6 +306,7 @@ export function mountTextFile(parent: HTMLElement, options: TextFileOptions) {
     let savedDoc = EditorState.create({doc: initial, extensions: mixed ? EditorState.lineSeparator.of('\n') : []}).doc;
     let merge: MergeView | undefined;
     let saving = false;
+    let formatting = false;
     let externalBusy = false;
     let externalLocked = false;
     let externalEditor: Awaited<ReturnType<typeof connectExternalFileEditor>> = null;
@@ -290,6 +324,9 @@ export function mountTextFile(parent: HTMLElement, options: TextFileOptions) {
     const diff = button(message.diff, () => showDiff(true), 'M4 3h16v18H4zM12 3v18M6.5 8h3M14.5 8h3M16 6.5v3');
     diff.title = message.diffHint;
     const saveButton = button(message.save, () => void save(), 'M4 3h13l4 4v14H3V3h1M7 3v6h10V3M7 21v-8h10v8');
+    const findButton = button(message.find, () => openSearchPanel(view), 'M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 0 0 0-13M15.5 15.5L21 21');
+    const formatButton = button(message.format, () => void format(), 'M4 6h16M9 10h11M9 14h11M4 18h16');
+    formatButton.title = message.formatHint;
     const externalButton = button(message.external, () => void openExternal(), 'M14 3h7v7M21 3l-11 11M11 5H3v16h16v-8');
     externalButton.disabled = true;
     externalButton.title = options.externalEditor ? message.externalUnsupported : message.externalUnavailable;
@@ -330,7 +367,7 @@ export function mountTextFile(parent: HTMLElement, options: TextFileOptions) {
         showDiff(active);
         (active ? diff : text).focus();
     });
-    toolbar.append(modes, saveButton, externalButton);
+    toolbar.append(modes, findButton, ...(canFormat(options.extension) ? [formatButton] : []), saveButton, externalButton);
     const ranges = element('div', 'twpf-file-actions');
     ranges.append(changes, whole);
     diffToolbar.append(ranges, refresh);
@@ -348,7 +385,9 @@ export function mountTextFile(parent: HTMLElement, options: TextFileOptions) {
         extensions: [
             common, editing.of([]), mixed ? EditorState.lineSeparator.of('\n') : [], history(), drawSelection(), highlightSpecialChars(),
             highlightActiveLine(), textMinimap(message.minimap),
+            textEditing(initial, options.extension, options.locale),
             EditorView.contentAttributes.of({'aria-label': options.path}),
+            keymap.of([{key: 'Shift-Alt-f', run: () => {void format(); return true;}}]),
             keymap.of([...defaultKeymap, ...historyKeymap]),
             EditorView.updateListener.of(update => {if (update.docChanged) updateSaveState(undefined, true);})
         ]
@@ -370,14 +409,60 @@ export function mountTextFile(parent: HTMLElement, options: TextFileOptions) {
         }
     }
 
+    function updateEditButtons() {
+        findButton.disabled = externalLocked || !!comparison;
+        formatButton.disabled = findButton.disabled || formatting;
+        // Tells the host to leave Ctrl/Cmd + F to this tab while the focus is in it. The diff view has no search.
+        panel.toggleAttribute('data-tw-plus-find', !findButton.disabled);
+    }
+
+    async function format() {
+        if (!canFormat(options.extension) || formatButton.disabled || disposed) return;
+        formatting = true;
+        updateEditButtons();
+        hideSnackbar();
+        updateSaveState(message.formatRunning);
+        const {doc} = view.state;
+        let result: string | undefined;
+        try {
+            const run = await loadFormatter(options.extension).catch(() => null);
+            if (!run) {result = message.formatFailed; return;}
+            const source = doc.toString();
+            let formatted: string;
+            try {
+                formatted = await run(source, detectIndentUnit(source, options.extension));
+            } catch (error) {
+                const line = (error as {loc?: {start?: {line?: number}}}).loc?.start?.line;
+                result = line ? message.formatSyntaxLine.replace('$', String(line)) : message.formatSyntax;
+                return;
+            }
+            if (disposed) return;
+            if (externalLocked || view.state.doc !== doc) {result = message.formatChanged; return;}
+            // Only what differs is replaced, so the cursor, folds and scroll position stay.
+            const changes = compareText(source, formatted, {scanLimit: 500, timeout: 200})
+                .map(({fromA, toA, fromB, toB}) => ({from: fromA, to: toA, insert: formatted.slice(fromB, toB)}));
+            if (changes.length) view.dispatch({changes, userEvent: 'format'});
+            showSnackbar(changes.length ? message.formatted : message.formatSame);
+        } finally {
+            formatting = false;
+            if (!disposed) {
+                updateEditButtons();
+                // The status of external editing stays while it holds the tab.
+                if (!externalLocked) updateSaveState(result);
+            }
+        }
+    }
+
     function setExternalLocked(active: boolean) {
         externalLocked = active;
         if (active) {
+            closeSearchPanel(view);
             for (const button of panel.querySelectorAll('button')) {
                 button.disabled = true;
             }
         } else {
             text.disabled = diff.disabled = false;
+            updateEditButtons();
             changes.disabled = whole.disabled = baselineLoading || !merge;
             refresh.disabled = baselineLoading || !options.readBaseline;
         }
@@ -513,7 +598,7 @@ export function mountTextFile(parent: HTMLElement, options: TextFileOptions) {
             saving = false;
             if (!disposed) {
                 updateSaveState(result);
-                if (didSave) showSaved();
+                if (didSave) showSnackbar(message.saved);
             }
         }
     }
@@ -536,6 +621,7 @@ export function mountTextFile(parent: HTMLElement, options: TextFileOptions) {
         comparison = active;
         editPane.hidden = active;
         diffPane.hidden = !active;
+        updateEditButtons();
         text.setAttribute('aria-checked', String(!active));
         diff.setAttribute('aria-checked', String(active));
         text.tabIndex = active ? -1 : 0;
@@ -599,6 +685,13 @@ export function mountTextFile(parent: HTMLElement, options: TextFileOptions) {
         event.returnValue = '';
     };
     panel.addEventListener('keydown', event => {
+        // The editor handles its own; this is for the focus on a button or the minimap.
+        if (!event.defaultPrevented && !findButton.disabled && (event.metaKey || event.ctrlKey) &&
+            !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f') {
+            event.preventDefault();
+            openSearchPanel(view);
+            return;
+        }
         if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 's') return;
         // Let the main window's save shortcut choose the target when the host manages it.
         if (options.hostSaveShortcut && panel.ownerDocument === document) return;

@@ -1,6 +1,16 @@
 import {EditorView, ViewPlugin, type ViewUpdate} from '@codemirror/view';
 import type {Extension} from '@codemirror/state';
 
+/** Where a height of the editor is in the document, from 0 to 1. Folded lines take no height but keep their share. */
+const documentFraction = (view: EditorView, height: number) => {
+    const {doc} = view.state;
+    const block = view.lineBlockAtHeight(height - view.documentPadding.top);
+    const first = doc.lineAt(block.from).number;
+    const lines = doc.lineAt(block.to).number - first + 1;
+    const within = (height - view.documentPadding.top - block.top) / block.height;
+    return Math.max(0, Math.min(1, (first - 1 + Math.max(0, Math.min(1, within)) * lines) / doc.lines));
+};
+
 // Sample at most one document line per canvas row, including lines outside CodeMirror's viewport.
 export const textMinimap = (label: string): Extension => ViewPlugin.fromClass(class {
     readonly dom: HTMLDivElement;
@@ -65,7 +75,14 @@ export const textMinimap = (label: string): Extension => ViewPlugin.fromClass(cl
         const bounds = this.dom.getBoundingClientRect();
         if (!bounds.height) return;
         const scroll = this.view.scrollDOM;
-        scroll.scrollTop = (event.clientY - bounds.top) / bounds.height * scroll.scrollHeight - scroll.clientHeight / 2;
+        const {doc} = this.view.state;
+        const target = Math.max(0, Math.min(1, (event.clientY - bounds.top) / bounds.height)) * doc.lines;
+        const line = Math.min(doc.lines, 1 + Math.floor(target));
+        const block = this.view.lineBlockAt(doc.line(line).from);
+        const first = doc.lineAt(block.from).number;
+        const lines = doc.lineAt(block.to).number - first + 1;
+        scroll.scrollTop = this.view.documentPadding.top + block.top + (target - first + 1) / lines * block.height -
+            scroll.clientHeight / 2;
     }
 
     readonly measure = () => {
@@ -74,11 +91,12 @@ export const textMinimap = (label: string): Extension => ViewPlugin.fromClass(cl
             key: this,
             read: view => ({
                 width: this.dom.clientWidth, height: this.dom.clientHeight,
-                top: view.scrollDOM.scrollTop, total: view.scrollDOM.scrollHeight, visible: view.scrollDOM.clientHeight,
+                top: documentFraction(view, view.scrollDOM.scrollTop),
+                bottom: documentFraction(view, view.scrollDOM.scrollTop + view.scrollDOM.clientHeight),
                 color: view.dom.ownerDocument.defaultView!.getComputedStyle(view.contentDOM).color
             }),
-            write: ({width, height, top, total, visible, color}, view) => {
-                if (this.disposed || !width || !height || !total) return;
+            write: ({width, height, top, bottom, color}, view) => {
+                if (this.disposed || !width || !height) return;
                 const doc = view.state.doc;
                 if (doc !== this.drawnDoc || width !== this.drawnWidth || height !== this.drawnHeight || color !== this.drawnColor) {
                     this.canvas.width = width;
@@ -103,10 +121,10 @@ export const textMinimap = (label: string): Extension => ViewPlugin.fromClass(cl
                     this.drawnHeight = height;
                     this.drawnColor = color;
                 }
-                this.viewport.style.top = `${top / total * 100}%`;
-                this.viewport.style.height = `${Math.min(1, visible / total) * 100}%`;
+                this.viewport.style.top = `${top * 100}%`;
+                this.viewport.style.height = `${(bottom - top) * 100}%`;
                 this.dom.setAttribute('aria-valuemax', String(doc.lines));
-                this.dom.setAttribute('aria-valuenow', String(Math.min(doc.lines, 1 + Math.floor(top / total * doc.lines))));
+                this.dom.setAttribute('aria-valuenow', String(Math.min(doc.lines, 1 + Math.floor(top * doc.lines))));
             }
         });
     };

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
@@ -19,7 +19,8 @@ async function open(t, locale = 'ja', {external, opfs = false, realCompanion, al
             rolldownOptions: {treeshake: {moduleSideEffects: id => !id.includes('/@kubohiroya/turbowarp-plus-editor-windows/')}},
             lib: {entry: fileURLToPath(new URL('./text-file-page.js', import.meta.url)),
                 formats: ['es'], fileName: () => 'harness.js'}}});
-    const harness = await readFile(path.join(output, 'harness.js'));
+    const scripts = new Map(await Promise.all((await readdir(output)).filter(name => name.endsWith('.js'))
+        .map(async name => [`/${name}`, await readFile(path.join(output, name))])));
     const html = `<!doctype html><style>
         html,body{margin:0;height:100%;font:14px sans-serif}#root{height:100%;color:#333;--ui-primary:#fff}
         </style><div id="root"></div><script type="module" src="/harness.js"></script>`;
@@ -65,7 +66,7 @@ async function open(t, locale = 'ja', {external, opfs = false, realCompanion, al
             if (request.method() === 'DELETE') {external.closed = (external.closed ?? 0) + 1; return json({closed: true});}
             return json({source: external.source});
         }
-        return pathname.endsWith('harness.js') ? route.fulfill({body: harness, contentType: 'text/javascript'}) :
+        return scripts.has(pathname) ? route.fulfill({body: scripts.get(pathname), contentType: 'text/javascript'}) :
             route.fulfill({body: html, contentType: 'text/html'});
     });
     await page.goto(url);
@@ -188,6 +189,124 @@ test('editing, saving and comparing retain the content and update the minimap', 
     await expect(page.locator('.twpf-file-edit .cm-content')).toHaveText(edited.trim());
     await page.evaluate(() => fileSession.dispose());
     await expect(page.locator('.twpf-text-minimap')).toHaveCount(0);
+});
+
+test('searching, brackets, indentation and folding work in the normal view', async t => {
+    const page = await open(t);
+    const editor = page.locator('.twpf-file-edit .cm-content');
+    const text = () => page.evaluate(() => new TextDecoder().decode(fileSession.readUnsaved()));
+    await typeContent(page, 'cat Cat cat');
+    const find = page.getByRole('button', {name: '検索と置換', exact: true});
+    await find.click();
+    const query = page.getByRole('textbox', {name: '検索', exact: true});
+    await expect(query).toBeFocused();
+    const close = page.getByRole('button', {name: '検索を閉じる', exact: true});
+    await expect(close).toHaveAttribute('title', '検索を閉じる');
+    const toolbar = await page.locator('.twpf-file-toolbar').boundingBox();
+    assert.ok(toolbar.y + toolbar.height <= (await query.boundingBox()).y);
+    await query.fill('cat');
+    await page.getByRole('checkbox', {name: '大文字と小文字を区別'}).check();
+    await page.getByRole('textbox', {name: '置換後の文字列', exact: true}).fill('dog');
+    if (process.env.TWPF_TEXT_SCREENSHOT) await page.screenshot({path: `${process.env.TWPF_TEXT_SCREENSHOT}.search.png`});
+    await page.getByRole('button', {name: 'すべて置換', exact: true}).click();
+    assert.equal(await text(), 'dog Cat dog');
+    await query.press('Escape');
+    await expect(query).toHaveCount(0);
+    await expect(editor).toBeFocused();
+    await editor.press('ControlOrMeta+f');
+    await expect(query).toBeVisible();
+    await close.click();
+    await expect(page.locator('.twpf-text-file')).toHaveAttribute('data-tw-plus-find', '');
+    await find.focus();
+    await find.press('ControlOrMeta+f');
+    await expect(query).toBeFocused();
+    await close.click();
+
+    await editor.press('ControlOrMeta+a');
+    await editor.press('Delete');
+    await editor.pressSequentially('{');
+    assert.equal(await text(), '{}');
+    await expect(page.locator('.cm-matchingBracket')).not.toHaveCount(0);
+    await editor.press('Enter');
+    assert.equal(await text(), '{\n  \n}');
+    await editor.press('Tab');
+    assert.equal(await text(), '{\n    \n}');
+    await editor.press('Shift+Tab');
+    assert.equal(await text(), '{\n  \n}');
+
+    // Escape, then Tab leaves the editor for keyboard users.
+    await editor.press('Escape');
+    await editor.press('Tab');
+    await expect(editor).not.toBeFocused();
+
+    await typeContent(page, content);
+    await editor.press('ControlOrMeta+Home');
+    const minimap = page.getByRole('slider');
+    await page.getByTitle('折りたたむ', {exact: true}).nth(1).click();
+    await expect(page.locator('.cm-foldPlaceholder')).toBeVisible();
+    await expect(editor).not.toContainText('Sprite 0');
+    // The folded lines still count in the minimap, which now shows the whole file.
+    await expect.poll(() => page.locator('.twpf-text-minimap-viewport').evaluate(node => parseFloat(node.style.height))).toBe(100);
+    await expect(minimap).toHaveAttribute('aria-valuemax', String(content.split('\n').length));
+    await expect(page.getByRole('button', {name: 'ファイルを保存', exact: true})).toBeDisabled();
+    await page.locator('.cm-foldPlaceholder').click();
+    await expect(editor).toContainText('Sprite 0');
+    await page.getByRole('radio', {name: '差分表示', exact: true}).click();
+    await expect(find).toBeDisabled();
+    await expect(page.locator('.twpf-text-file')).not.toHaveAttribute('data-tw-plus-find');
+    await page.getByRole('radio', {name: '通常表示', exact: true}).click();
+    await expect(find).toBeEnabled();
+});
+
+test('formatting rewrites each supported language and leaves broken code alone', async t => {
+    const page = await open(t);
+    const format = page.getByRole('button', {name: '整形', exact: true});
+    const snackbar = page.locator('.twpf-file-snackbar');
+    const editor = page.locator('.twpf-file-edit .cm-content');
+    const text = () => page.evaluate(() => new TextDecoder().decode(fileSession.readUnsaved()));
+    for (const [path, source, formatted] of [
+        ['a.js', 'if(a){\n    b( 1 )}', 'if (a) {\n    b(1);\n}\n'],
+        ['a.ts', 'let a:number=1', 'let a: number = 1;\n'],
+        ['a.json', '{"a":[1,2],"n":1.0}\r\n', '{\r\n  "a": [\r\n    1,\r\n    2\r\n  ],\r\n  "n": 1.0\r\n}\r\n'],
+        ['tsconfig.json', '{/* c */"a":1}', '{ /* c */ "a": 1 }\n'],
+        ['a.yaml', 'a:   1\nb:   [1,2]', 'a: 1\nb: [1, 2]\n'],
+        ['a.md', '# A\n* b', '# A\n\n- b\n'],
+        ['a.css', 'a{color:red}', 'a {\n  color: red;\n}\n'],
+        ['a.html', '<p>a</p><script>b( 1 )</script>', '<p>a</p>\n<script>\n  b(1);\n</script>\n']]) {
+        await page.evaluate(args => mountFile(args), {path, content: source});
+        await format.click();
+        await expect(snackbar).toHaveText('整形しました');
+        assert.equal(await text(), formatted, path);
+        await expect(format).toBeEnabled();
+    }
+    // One undo step brings the text back.
+    await editor.press('ControlOrMeta+z');
+    await expect(page.getByRole('button', {name: 'ファイルを保存', exact: true})).toBeDisabled();
+
+    await page.evaluate(args => mountFile(args), {path: 'a.js', content: 'a;\nif (\n'});
+    await editor.press('Shift+Alt+f');
+    await expect(page.locator('.twpf-file-status')).toContainText('文法の誤りがあるため、整形できません。');
+    await expect(editor).toContainText('if (');
+    await page.evaluate(args => mountFile(args), {path: 'a.json', content});
+    await format.click();
+    await expect(snackbar).toHaveText('整形しました');
+    await format.click();
+    await expect(snackbar).toHaveText('整形済みです');
+    await page.evaluate(args => mountFile(args), {path: 'a.py', content: 'def f(x):\n    return Foo(x)'});
+    await expect(page.locator('.twpf-syntax-function').first()).toHaveText('f');
+    await expect(format).toHaveCount(0);
+});
+
+test('Tab follows the indentation of the file', async t => {
+    const page = await open(t);
+    for (const [path, source, indent] of [['a.js', 'if (a) {\n\tb();\n}', '\t'], ['a.py', 'x = 1', '    '],
+        ['a.json', '{\n   "a": 1\n}', '   '], ['a.css', '/*\n * x\n */', '  ']]) {
+        await page.evaluate(args => mountFile(args), {path, content: source});
+        const editor = page.locator('.twpf-file-edit .cm-content');
+        await editor.press('ControlOrMeta+Home');
+        await editor.press('Tab');
+        assert.equal(await page.evaluate(() => new TextDecoder().decode(fileSession.readUnsaved())), indent + source);
+    }
 });
 
 async function expectExternalLock(page) {
