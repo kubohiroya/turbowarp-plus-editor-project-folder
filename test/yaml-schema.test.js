@@ -38,8 +38,9 @@ test('yaml.schemas in the folder settings supplies the schema and leaves the tex
 
 test('a schema that cannot be used is named, and nothing is reported when none is named', async () => {
     const comment = reference => `# yaml-language-server: $schema=${reference}\n`;
-    const files = reader({'bad.json': '{', 'list.json': '[]', 'large.json': JSON.stringify({title: 'x'.repeat(1024 * 1024)})});
-    for (const reference of ['missing.json', 'bad.json', 'list.json', 'large.json', '../outside.json', '/absolute.json', 'C:/drive.json']) {
+    const files = reader({'bad.json': '{', 'list.json': '[]', 'deep.json': `${'{"a":'.repeat(66)}1${'}'.repeat(66)}`,
+        'wide.json': JSON.stringify({enum: Array(100000).fill(1)}), 'large.json': JSON.stringify({title: 'x'.repeat(1024 * 1024)})});
+    for (const reference of ['missing.json', 'bad.json', 'list.json', 'deep.json', 'wide.json', 'large.json', '../outside.json', '/absolute.json', 'C:/drive.json']) {
         const found = await findYamlSchema('item.yaml', comment(reference), files);
         assert.equal(found.failed, reference);
         assert.equal(found.schema, undefined);

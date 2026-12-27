@@ -14,6 +14,7 @@ import {canMoveExplorerEntry, copyExplorerDirectory, copyExplorerFile, createExp
 import {actionCss, actionMessages, ExplorerFileDialog, ExplorerMenu} from './explorer-menu.js';
 import type {FileAction, MenuAnchor} from './explorer-menu.js';
 import {createFilePreview} from './file-preview.js';
+import type {ExternalEditorPort} from './external-file-editor.js';
 import type {FilePreviewRequest, ReadFileBaseline} from './file-preview.js';
 
 export type ExplorerMark = 'added' | 'modified' | 'deleted' | 'untracked';
@@ -890,14 +891,17 @@ type FolderViewProps = {
     openFile?(request: FilePreviewRequest): boolean;
     /** Reads the latest committed version of a file, when the host has access to a Git repository. */
     readBaseline?: ReadFileBaseline;
+    /** Opens text files in VSCode through the host application instead of the loopback companion. */
+    externalEditor?: ExternalEditorPort;
 };
+export type {ExternalEditorPort} from './external-file-editor.js';
 export type {FileBaseline, FilePreviewRequest, ReadFileBaseline} from './file-preview.js';
 
 const readJson = async (directory: FileSystemDirectoryHandle, name: string): Promise<Json> =>
     JSON.parse(await (await (await directory.getFileHandle(name)).getFile()).text());
 
 function FolderView({vm, locale = 'en', marks: followMarks, fileStatuses: followStatuses, git: followGit,
-    openFile, readBaseline, query, followFileEdits, createFolder}: FolderViewProps) {
+    openFile, readBaseline, externalEditor, query, followFileEdits, createFolder}: FolderViewProps) {
     const message = messagesFor(locale);
     const [creating, setCreating] = React.useState(false);
     const [createError, setCreateError] = React.useState('');
@@ -1010,7 +1014,7 @@ function FolderView({vm, locale = 'en', marks: followMarks, fileStatuses: follow
             mutate={operation => folder.mutate(directory, operation)} isCurrent={() => folder.directory === directory}
             git={git?.directory === directory ? git.actions : undefined}
             onOpen={openFile && (entry => {
-                const request = createFilePreview(directory, `${keyFor(directory)}/${entry.path}`, entry, locale, readBaseline);
+                const request = createFilePreview(directory, `${keyFor(directory)}/${entry.path}`, entry, locale, readBaseline, externalEditor);
                 setUnavailable(openFile(request) ? undefined : directory);
             })} />
         {unavailable === directory && <p className={`${prefix}-status`} role="status">{message.unavailable}</p>}
