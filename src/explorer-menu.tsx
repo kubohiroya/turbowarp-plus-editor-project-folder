@@ -1,9 +1,17 @@
 import * as React from 'react';
 import {createPortal} from 'react-dom';
+import {newFileKinds, newFileName} from './new-file.js';
+import type {NewFileKind} from './new-file.js';
 import {PlusDialogActions, PlusDialogFrame} from '@kubohiroya/turbowarp-plus-editor-windows';
 
 export const actionMessages = (locale = 'en') => locale.toLowerCase().startsWith('ja') ? {
     actions: 'ファイルとフォルダの操作', rename: '名前を変更…', renameTitle: '名前を変更', delete: '削除…', deleteTitle: '削除',
+    createFile: '新規ファイルを作成…', createFileTitle: '新規ファイルを作成', fileName: 'ファイル名', fileKind: '種類',
+    create: '作成', kinds: {txt: 'テキスト (.txt)', md: 'Markdown (.md)', json: 'JSON (.json)', yaml: 'YAML (.yaml)',
+        js: 'JavaScript (.js)', ts: 'TypeScript (.ts)', html: 'HTML (.html)', css: 'CSS (.css)', svg: 'SVG 画像 (.svg)',
+        png: 'PNG 画像 (.png)', wav: '音声 (.wav)', '': 'その他（拡張子も入力）'} as Record<NewFileKind, string>,
+    cut: '切り取り', copy: 'コピー', paste: '貼り付け', exportEntry: 'コンピューターに書き出す…', openInSystem: '既定のアプリで開く',
+    openFailed: 'このファイルを既定のアプリで開けませんでした。',
     createFolder: '新規フォルダを作成', folderName: 'フォルダ名', newName: '新しい名前', cancel: 'キャンセル', close: '閉じる',
     remove: (name: string, folder: boolean) => folder ? `「${name}」とその中身を削除しますか？` : `「${name}」を削除しますか？`,
     stage: '次のコミットに含める', unstage: '次のコミットから外す',
@@ -15,6 +23,12 @@ export const actionMessages = (locale = 'en') => locale.toLowerCase().startsWith
     cleanupFailed: '失敗したコピーを削除できませんでした。', failed: '操作を完了できませんでした。'
 } : {
     actions: 'File and folder actions', rename: 'Rename…', renameTitle: 'Rename', delete: 'Delete…', deleteTitle: 'Delete',
+    createFile: 'Create New File…', createFileTitle: 'Create New File', fileName: 'File name', fileKind: 'Type',
+    create: 'Create', kinds: {txt: 'Text (.txt)', md: 'Markdown (.md)', json: 'JSON (.json)', yaml: 'YAML (.yaml)',
+        js: 'JavaScript (.js)', ts: 'TypeScript (.ts)', html: 'HTML (.html)', css: 'CSS (.css)', svg: 'SVG image (.svg)',
+        png: 'PNG image (.png)', wav: 'Sound (.wav)', '': 'Other (type the extension)'} as Record<NewFileKind, string>,
+    cut: 'Cut', copy: 'Copy', paste: 'Paste', exportEntry: 'Export to Computer…', openInSystem: 'Open in Default App',
+    openFailed: 'The file could not be opened in its default app.',
     createFolder: 'Create New Folder', folderName: 'Folder name', newName: 'New name', cancel: 'Cancel', close: 'Close',
     remove: (name: string, folder: boolean) => folder ? `Delete “${name}” and its contents?` : `Delete “${name}”?`,
     stage: 'Stage in Git', unstage: 'Unstage in Git',
@@ -27,8 +41,8 @@ export const actionMessages = (locale = 'en') => locale.toLowerCase().startsWith
 };
 
 export type ActionMessages = ReturnType<typeof actionMessages>;
-export type MenuAnchor = {row: HTMLButtonElement; x: number; y: number};
-export type FileAction = 'createFolder' | 'rename' | 'delete';
+export type MenuAnchor = {row: HTMLElement; x: number; y: number};
+export type FileAction = 'createFile' | 'createFolder' | 'rename' | 'delete';
 
 export const actionCss = `
 .twpf-explorer-actions{position:fixed;z-index:2147483647;max-width:calc(100vw - 8px);padding:4px;
@@ -39,6 +53,7 @@ font:inherit;cursor:pointer;border-radius:3px}
 .twpf-explorer-drop{min-height:100%;box-sizing:border-box}
 .twpf-explorer [data-drop-active],.twpf-explorer[data-drop-active]{outline:2px solid Highlight;outline-offset:-2px}
 .twpf-explorer-item[data-move-unavailable]{color:GrayText;opacity:.65;filter:grayscale(1)}
+.twpf-explorer-item[data-cut]{opacity:.55}
 .twpf-explorer-item[data-move-active] .twpf-explorer-name{font-weight:700}
 .twpf-explorer-drag-image{position:fixed;top:0;left:0;z-index:2147483647;pointer-events:none;
 display:flex;align-items:center;gap:.4em;max-width:18em;white-space:nowrap;padding:.3em .5em;
@@ -96,10 +111,11 @@ export function ExplorerMenu({anchor, label, actions, close}: {
  */
 export function ExplorerFileDialog({anchor, name, folder, action, message, close, submit}: {
     anchor: MenuAnchor; name: string; folder: boolean; action: FileAction; message: ActionMessages;
-    close(): void; submit(name: string): void;
+    close(): void; submit(name: string, kind: NewFileKind): void;
 }) {
     const input = React.useRef<HTMLInputElement>(null);
-    const title = action === 'createFolder' ? message.createFolder : action === 'rename' ? message.renameTitle : message.deleteTitle;
+    const [kind, setKind] = React.useState<NewFileKind>('txt');
+    const title = action === 'createFile' ? message.createFileTitle : action === 'createFolder' ? message.createFolder : action === 'rename' ? message.renameTitle : message.deleteTitle;
     React.useLayoutEffect(() => () => {
         if (anchor.row.isConnected) anchor.row.focus({preventScroll: true});
     }, []);
@@ -107,17 +123,25 @@ export function ExplorerFileDialog({anchor, name, folder, action, message, close
         className="twpf-explorer-dialog" onRequestClose={close}>
         <form onSubmit={event => {
             event.preventDefault();
-            submit(input.current?.value ?? name);
+            const value = input.current?.value ?? name;
+            submit(action === 'createFile' ? newFileName(value, kind) : value, kind);
         }}>
+            {action === 'createFile' && <label style={{display: 'grid', gap: '.3em', marginBottom: '.7em'}}>{message.fileKind}
+                <select value={kind} onChange={event => setKind(event.currentTarget.value as NewFileKind)}>
+                    {newFileKinds.map(value => <option key={value} value={value}>{message.kinds[value]}</option>)}
+                </select>
+            </label>}
             {action === 'delete' ? <p className="tw-plus-dialog__message">{message.remove(name, folder)}</p> :
-                <label style={{display: 'grid', gap: '.3em'}}>{action === 'rename' ? message.newName : message.folderName}
+                <label style={{display: 'grid', gap: '.3em'}}>{action === 'rename' ? message.newName :
+                    action === 'createFile' ? message.fileName : message.folderName}
                     <input ref={input} data-initial-focus="" defaultValue={action === 'rename' ? name : ''} required
                         onFocus={event => event.currentTarget.select()} />
                 </label>}
             <PlusDialogActions>
                 <button type="button" data-dialog-action="cancel" data-initial-focus={action === 'delete' ? '' : undefined}
                     onClick={close}>{message.cancel}</button>
-                <button type="submit" data-dialog-action={action === 'delete' ? 'delete' : 'confirm'}>{title}</button>
+                <button type="submit" data-dialog-action={action === 'delete' ? 'delete' : 'confirm'}>
+                    {action === 'createFile' ? message.create : title}</button>
             </PlusDialogActions>
         </form>
     </PlusDialogFrame>, anchor.row.ownerDocument.body);

@@ -9,10 +9,13 @@ import {hiddenEntry, readExplorerState, subscribeExplorerState, writeExplorerSta
 import type {ExplorerTreeState} from './explorer-state.js';
 import type {ExplorerMutation, FollowedFolder, ProjectFolderLocation} from './folder-registry.js';
 import type {Json, Project} from './source.js';
-import {canMoveExplorerEntry, copyExplorerDirectory, copyExplorerFile, createExplorerDirectory, deleteExplorerEntry, ExplorerFileError,
+import {canMoveExplorerEntry, copyExplorerDirectory, copyExplorerFile, createExplorerDirectory, deleteExplorerEntry,
+    duplicateExplorerEntry, ExplorerFileError,
     explorerNameAvailable, moveExplorerEntry, parentPath, renameExplorerEntry, resolveExplorerDirectory} from './explorer-files.js';
 import {actionCss, actionMessages, ExplorerFileDialog, ExplorerMenu} from './explorer-menu.js';
 import type {FileAction, MenuAnchor} from './explorer-menu.js';
+import {newFile} from './new-file.js';
+import type {NewFileKind} from './new-file.js';
 import {createFilePreview} from './file-preview.js';
 import type {FilePreviewRequest, ReadFileBaseline} from './file-preview.js';
 
@@ -51,6 +54,11 @@ export type ProjectFolderExplorerProps = {
     mutate?(operation: ExplorerMutation): Promise<void>;
     git?: ExplorerGit;
     isCurrent?(): boolean;
+    /**
+     * Opens a file in the default app of the operating system, for a host that can, such as a desktop app. The host
+     * finds the file's place from `file` and decides which kinds are safe to open. Resolves with false when it did not.
+     */
+    openInSystem?(file: File, entry: ExplorerEntry): Promise<boolean>;
 };
 
 const messages = {
@@ -409,7 +417,7 @@ function FileSearch({directory, query, locale, refreshKey, marks, fileStatuses, 
 }
 
 function Explorer({directory, locale, descriptions, marks, fileStatuses, unsavedPaths, refreshKey,
-    onOpen, label, mutate, git, isCurrent}: ProjectFolderExplorerProps) {
+    onOpen, label, mutate, git, isCurrent, openInSystem}: ProjectFolderExplorerProps) {
     const message = messagesFor(locale);
     const actions = actionMessages(locale);
     const [handles] = React.useState(() => new Map<string, FileSystemDirectoryHandle>([[rootId, directory]]));
@@ -423,10 +431,17 @@ function Explorer({directory, locale, descriptions, marks, fileStatuses, unsaved
     const [feedback, setFeedback] = React.useState('');
     const [working, setWorking] = React.useState(false);
     const running = React.useRef(false);
+    const container = React.useRef<HTMLDivElement>(null);
+    const [clipboard, setClipboard] = React.useState<{entry: ExplorerEntry; cut: boolean}>();
+    // The file under the pointer, read before a drag starts, since a drag must have its data at once.
+    const dragFile = React.useRef<{path: string; file?: File; url?: string}>();
     const mounted = React.useRef(true);
     React.useEffect(() => {
         mounted.current = true;
-        return () => {mounted.current = false;};
+        return () => {
+            mounted.current = false;
+            if (dragFile.current?.url) URL.revokeObjectURL(dragFile.current.url);
+        };
     }, []);
     const collator = React.useMemo(() => new Intl.Collator(locale, {numeric: true, sensitivity: 'base'}), [locale]);
 
@@ -602,8 +617,14 @@ function Explorer({directory, locale, descriptions, marks, fileStatuses, unsaved
         event.stopPropagation();
         setMenu(undefined);
         setDrag(null);
-        event.dataTransfer.effectAllowed = 'move';
+        event.dataTransfer.effectAllowed = 'copyMove';
         event.dataTransfer.setData(entryDragType, entry.path);
+        const ready = dragFile.current;
+        if (ready?.path === entry.path && ready.file) {
+            // Chromium browsers write this file where it is dropped outside the browser.
+            ready.url ??= URL.createObjectURL(ready.file);
+            event.dataTransfer.setData('DownloadURL', `${ready.file.type || 'application/octet-stream'}:${entry.name}:${ready.url}`);
+        }
         const row = event.currentTarget;
         const document = row.ownerDocument;
         const image = document.createElement('div');
@@ -630,6 +651,12 @@ function Explorer({directory, locale, descriptions, marks, fileStatuses, unsaved
             if (mounted.current) setMove(current => current?.entry === entry ?
                 {entry, destinations: new Set(paths.filter(path => path !== null))} : current);
         });
+    };
+    const prepareDrag = (entry: ExplorerEntry) => {
+        if (dragFile.current?.url) URL.revokeObjectURL(dragFile.current.url);
+        const next: NonNullable<typeof dragFile.current> = {path: entry.path};
+        dragFile.current = next;
+        void readFile(entry.path).then(file => {next.file = file;}, () => {});
     };
     const endMove = () => {
         setMove(undefined);
@@ -661,8 +688,11 @@ function Explorer({directory, locale, descriptions, marks, fileStatuses, unsaved
         event.preventDefault();
         event.stopPropagation();
         setDrag(null);
-        const path = dropPath(event.target);
-        const items = Array.from(event.dataTransfer.items);
+        importFiles(event.dataTransfer, dropPath(event.target));
+    };
+    /** Copies the files and folders of a drop or a paste into the folder at `path`. Call it while the event runs. */
+    const importFiles = (transfer: DataTransfer, path: string) => {
+        const items = Array.from(transfer.items);
         const problems: string[] = [];
         // A folder's handle has to be asked for while the drop event runs; the items are emptied after it.
         type Dropped = {name: string; file: File} | {name: string; folder: Promise<FileSystemHandle | null>};
@@ -680,7 +710,7 @@ function Explorer({directory, locale, descriptions, marks, fileStatuses, unsaved
                 }
                 const file = item.getAsFile();
                 return file ? [{name: file.name, file}] : [];
-            }) : Array.from(event.dataTransfer.files, file => ({name: file.name, file}));
+            }) : Array.from(transfer.files, file => ({name: file.name, file}));
         void run(async () => {
             if (!dropped.length) return problems.join('\n') || actions.filesOnly;
             try {
@@ -705,12 +735,138 @@ function Explorer({directory, locale, descriptions, marks, fileStatuses, unsaved
             return problems.join('\n');
         });
     };
+    const paste = (path: string) => {
+        if (!clipboard) return;
+        const {entry, cut} = clipboard;
+        if (cut && parentPath(entry.path) === path) return;
+        void run(async () => {
+            let done = false;
+            try {
+                await write(path, (destination, guard) => cut ?
+                    moveExplorerEntry(directory, entry, destination, path, guard) :
+                    duplicateExplorerEntry(directory, entry, destination, path, guard));
+                done = true;
+                if (cut && mounted.current) setClipboard(undefined);
+            } finally {
+                if (cut) {
+                    if (mounted.current) forget(entry.path);
+                    await reread(parentPath(entry.path));
+                }
+                await reread(path, done);
+                await git?.refresh();
+            }
+        });
+    };
+    const exportEntry = (entry: ExplorerEntry) => {
+        const browser = container.current!.ownerDocument.defaultView as Window & {
+            showDirectoryPicker?(options: {mode: 'readwrite'}): Promise<FileSystemDirectoryHandle>;
+        };
+        void run(async () => {
+            if (entry.kind === 'file') {
+                const url = URL.createObjectURL(await readFile(entry.path));
+                const link = browser.document.createElement('a');
+                link.href = url;
+                link.download = entry.name;
+                link.click();
+                browser.setTimeout(() => URL.revokeObjectURL(url), 60000);
+                return;
+            }
+            let destination;
+            try {
+                destination = await browser.showDirectoryPicker!({mode: 'readwrite'});
+            } catch (error) {
+                if ((error as DOMException).name === 'AbortError') return;
+                throw error;
+            }
+            // Copying the folder into itself would never end.
+            if (await (await directoryAt(entry.path)).resolve(destination)) throw new ExplorerFileError('invalidDestination');
+            await copyExplorerDirectory(destination, await directoryAt(entry.path), () => {});
+        });
+    };
+    const openWithSystem = (entry: ExplorerEntry) => void run(async () => {
+        if (!await openInSystem!(await readFile(entry.path), entry)) return actions.openFailed;
+    });
+    const canExport = (entry: ExplorerEntry) => entry.kind === 'file' ||
+        typeof (container.current?.ownerDocument.defaultView as {showDirectoryPicker?: unknown} | null)?.showDirectoryPicker === 'function';
+    const rowOf = (target: EventTarget | null) => (target as Element | null)?.closest?.<HTMLElement>(`.${prefix}-item`);
+    const entryOf = (row?: HTMLElement | null): ExplorerEntry | undefined => {
+        const path = row?.getAttribute('data-path');
+        if (!path || !row!.hasAttribute('data-drop-directory')) return undefined;
+        const {name, kind} = tree.getItemInstance(path).getItemData();
+        return {path, name, kind: kind as ExplorerEntry['kind']};
+    };
+    // Copies through the page's clipboard too, so that a later copy made in another app is the one pasted.
+    const hold = (entry: ExplorerEntry, cut: boolean, transfer?: DataTransfer | null) => {
+        transfer?.setData('text/plain', entry.path);
+        transfer?.setData(entryDragType, entry.path);
+        setClipboard({entry, cut});
+    };
+    const copyFromMenu = (entry: ExplorerEntry, cut: boolean) => {
+        const {ownerDocument} = container.current!;
+        // The event goes to wherever the selection is, not to the row.
+        const copy = (event: ClipboardEvent) => {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            hold(entry, cut, event.clipboardData);
+        };
+        hold(entry, cut);
+        ownerDocument.addEventListener('copy', copy, true);
+        ownerDocument.execCommand('copy');
+        ownerDocument.removeEventListener('copy', copy, true);
+    };
+    const shortcut = (event: KeyboardEvent) => {
+        if (!mutate || running.current) return;
+        const command = event.metaKey || event.ctrlKey;
+        const key = event.key.toLowerCase();
+        // The clipboard event that follows does the work.
+        if (command && !event.altKey && !event.shiftKey && ['c', 'x', 'v'].includes(key)) {event.stopPropagation(); return;}
+        const action = event.key === 'F2' ? 'rename' :
+            event.key === 'Delete' || (event.metaKey && event.key === 'Backspace') ? 'delete' : undefined;
+        if (!action) return;
+        event.stopPropagation();
+        const row = rowOf(event.target);
+        const entry = entryOf(row);
+        if (!row || !entry) return;
+        event.preventDefault();
+        const {left, bottom} = row.getBoundingClientRect();
+        setDialog({entry, anchor: {row, x: left, y: bottom}, action});
+    };
+    const useClipboard = (event: ClipboardEvent) => {
+        if (!mutate || running.current || !event.clipboardData) return;
+        event.stopPropagation();
+        if (event.type === 'paste') {
+            event.preventDefault();
+            const path = dropPath(event.target!);
+            if (clipboard && event.clipboardData.getData(entryDragType) === clipboard.entry.path) paste(path);
+            else if (event.clipboardData.types.includes('Files')) importFiles(event.clipboardData, path);
+            return;
+        }
+        const entry = entryOf(rowOf(event.target));
+        if (!entry) return;
+        event.preventDefault();
+        hold(entry, event.type === 'cut', event.clipboardData);
+    };
+    const nativeEvents = React.useRef({shortcut, useClipboard});
+    nativeEvents.current = {shortcut, useClipboard};
+    // React 16 listens on the document, too late to keep these keys from the block editor, which would also copy, paste
+    // or delete the selected block.
+    React.useEffect(() => {
+        const node = container.current!;
+        const key = (event: KeyboardEvent) => nativeEvents.current.shortcut(event);
+        const transfer = (event: ClipboardEvent) => nativeEvents.current.useClipboard(event);
+        node.addEventListener('keydown', key);
+        for (const type of ['copy', 'cut', 'paste'] as const) node.addEventListener(type, transfer);
+        return () => {
+            node.removeEventListener('keydown', key);
+            for (const type of ['copy', 'cut', 'paste'] as const) node.removeEventListener(type, transfer);
+        };
+    }, []);
     const closeMenu = (restoreFocus: boolean) => {
         setMenu(undefined);
         if (restoreFocus && menu?.anchor.row.isConnected) menu.anchor.row.focus({preventScroll: true});
     };
-    const showMenu = (event: React.MouseEvent<HTMLButtonElement> | React.KeyboardEvent<HTMLButtonElement>, entry: ExplorerEntry) => {
-        if (running.current || (!mutate && !git)) return;
+    const showMenu = (event: React.MouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>, entry: ExplorerEntry) => {
+        if (running.current || (!mutate && !git && !openInSystem)) return;
         event.preventDefault();
         event.stopPropagation();
         const row = event.currentTarget;
@@ -718,26 +874,30 @@ function Explorer({directory, locale, descriptions, marks, fileStatuses, unsaved
         const pointer = 'clientX' in event && (event.clientX || event.clientY);
         setMenu({entry, anchor: {row, x: pointer ? event.clientX : rect.left, y: pointer ? event.clientY : rect.bottom}});
     };
-    const submitFileAction = (name: string) => {
+    const submitFileAction = (name: string, kind: NewFileKind) => {
         if (!dialog) return;
         const {entry, action} = dialog;
         setDialog(undefined);
         if (action === 'rename' && entry.name === name) return;
         void run(async () => {
-            const parent = action === 'createFolder' ? entry.path : parentPath(entry.path);
+            const creates = action === 'createFolder' || action === 'createFile';
+            const parent = creates && entry.kind === 'directory' ? entry.path : parentPath(entry.path);
+            const file = action === 'createFile' ? await newFile(container.current!.ownerDocument, name, kind) : undefined;
             let changed = false;
             try {
                 await write(parent, (handle, guard) => {
+                    if (file) return copyExplorerFile(handle, file, guard);
                     if (action === 'createFolder') return createExplorerDirectory(handle, name, guard);
                     if (action === 'rename') return renameExplorerEntry(handle, entry, name, guard);
                     return deleteExplorerEntry(handle, entry, guard);
                 });
                 changed = true;
             } finally {
-                if (mounted.current && action !== 'createFolder') forget(entry.path);
-                await reread(parent, action === 'createFolder' && changed);
+                if (mounted.current && !creates) forget(entry.path);
+                await reread(parent, creates && changed);
                 await git?.refresh();
             }
+            if (file && mounted.current) onOpen?.({path: parent ? `${parent}/${name}` : name, name, kind: 'file'});
         });
     };
     const renderItem = (item: ItemInstance<ExplorerNode>) => {
@@ -769,13 +929,15 @@ function Explorer({directory, locale, descriptions, marks, fileStatuses, unsaved
                 data-move-directory={entry?.kind === 'directory' ? entry.path : undefined}
                 data-move-unavailable={move && !moveDestination ? '' : undefined}
                 data-move-active={moveActive ? '' : undefined}
+                data-cut={clipboard?.cut && entry && clipboard.entry.path === entry.path ? '' : undefined}
+                onPointerDown={entry?.kind === 'file' && mutate ? () => prepareDrag(entry) : undefined}
                 draggable={entry && mutate ? !working : undefined}
                 onDragStart={entry && mutate ? event => startMove(event, entry) : undefined}
                 onDragEnd={entry && mutate ? endMove : undefined}
-                aria-haspopup={entry && (mutate || git) ? 'menu' : undefined}
+                aria-haspopup={entry && (mutate || git || openInSystem) ? 'menu' : undefined}
                 onContextMenu={entry ? event => showMenu(event, entry) : undefined}
                 onKeyDown={entry ? event => {
-                    if ((mutate || git) && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) showMenu(event, entry);
+                    if ((mutate || git || openInSystem) && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) showMenu(event, entry);
                     else itemProps.onKeyDown?.(event);
                 } : itemProps.onKeyDown}>
                 <span className={`${prefix}-caret`} aria-hidden="true">{folder ? (expanded ? '▾' : '▸') : ''}</span>
@@ -797,7 +959,13 @@ function Explorer({directory, locale, descriptions, marks, fileStatuses, unsaved
     };
     const items = tree.getItems();
     return (
-        <div className={`${prefix}${mutate ? ` ${prefix}-drop` : ''}`}
+        <div ref={container} className={`${prefix}${mutate ? ` ${prefix}-drop` : ''}`}
+            onContextMenu={mutate && (event => {
+                // The empty area stands for the folder itself. The menu and dialogs are portaled, but bubble here.
+                if (event.currentTarget.contains(event.target as Node) && !rowOf(event.target)) {
+                    showMenu(event, {path: '', name: directory.name, kind: 'directory'});
+                }
+            })}
             data-drop-active={drag === '' ? '' : undefined} onDrop={drop}
             onDragOver={event => {
                 if (move && event.dataTransfer.types.includes(entryDragType)) {
@@ -828,14 +996,27 @@ function Explorer({directory, locale, descriptions, marks, fileStatuses, unsaved
                 {feedback || actions.working}
             </div> : null}
             {menu ? <ExplorerMenu anchor={menu.anchor} label={actions.actions} close={closeMenu} actions={[
-                ...(mutate && menu.entry.kind === 'directory' ? [
+                ...(mutate ? [
+                    {label: actions.createFile, run: () => {closeMenu(false); setDialog({...menu, action: 'createFile'});}},
                     {label: actions.createFolder, run: () => {closeMenu(false); setDialog({...menu, action: 'createFolder'});}}
                 ] : []),
-                ...(mutate ? [
+                ...(mutate && menu.entry.path ? [
+                    {label: actions.cut, run: () => {closeMenu(true); copyFromMenu(menu.entry, true);}},
+                    {label: actions.copy, run: () => {closeMenu(true); copyFromMenu(menu.entry, false);}}
+                ] : []),
+                ...(mutate && clipboard ? [{label: actions.paste, run: () => {
+                    closeMenu(true);
+                    paste(menu.entry.kind === 'directory' ? menu.entry.path : parentPath(menu.entry.path));
+                }}] : []),
+                ...(openInSystem && menu.entry.kind === 'file' ? [{label: actions.openInSystem,
+                    run: () => {closeMenu(true); openWithSystem(menu.entry);}}] : []),
+                ...(mutate && menu.entry.path && canExport(menu.entry) ? [{label: actions.exportEntry,
+                    run: () => {closeMenu(true); exportEntry(menu.entry);}}] : []),
+                ...(mutate && menu.entry.path ? [
                     {label: actions.rename, run: () => {closeMenu(false); setDialog({...menu, action: 'rename'});}},
                     {label: actions.delete, run: () => {closeMenu(false); setDialog({...menu, action: 'delete'});}}
                 ] : []),
-                ...(git ? (['stage', 'unstage'] as const).map(kind => ({label: actions[kind], run: () => {
+                ...(git && menu.entry.path ? (['stage', 'unstage'] as const).map(kind => ({label: actions[kind], run: () => {
                     closeMenu(true);
                     void run(async () => {
                         const result = await git.change(kind, menu.entry, isCurrent ?? (() => mounted.current));
@@ -886,6 +1067,8 @@ type FolderViewProps = {
     followFileEdits?(directory: FileSystemDirectoryHandle, update: (paths: readonly string[]) => void): () => void;
     query?: string;
     git?: FollowExplorerGit;
+    /** Opens a file in the default app of the operating system. */
+    openInSystem?: ProjectFolderExplorerProps['openInSystem'];
     /** Opens a transient file tab in the host workspace. */
     openFile?(request: FilePreviewRequest): boolean;
     /** Reads the latest committed version of a file, when the host has access to a Git repository. */
@@ -897,7 +1080,7 @@ const readJson = async (directory: FileSystemDirectoryHandle, name: string): Pro
     JSON.parse(await (await (await directory.getFileHandle(name)).getFile()).text());
 
 function FolderView({vm, locale = 'en', marks: followMarks, fileStatuses: followStatuses, git: followGit,
-    openFile, readBaseline, query, followFileEdits, createFolder}: FolderViewProps) {
+    openFile, readBaseline, query, followFileEdits, createFolder, openInSystem}: FolderViewProps) {
     const message = messagesFor(locale);
     const [creating, setCreating] = React.useState(false);
     const [createError, setCreateError] = React.useState('');
@@ -1006,7 +1189,7 @@ function FolderView({vm, locale = 'en', marks: followMarks, fileStatuses: follow
     return <>
         <ProjectFolderExplorer directory={directory} locale={locale} descriptions={descriptions} marks={marks}
             refreshKey={version} query={query} fileStatuses={statuses?.directory === directory ? statuses.paths : undefined}
-            unsavedPaths={unsavedPaths}
+            unsavedPaths={unsavedPaths} openInSystem={openInSystem}
             mutate={operation => folder.mutate(directory, operation)} isCurrent={() => folder.directory === directory}
             git={git?.directory === directory ? git.actions : undefined}
             onOpen={openFile && (entry => {
