@@ -13,7 +13,9 @@ export type DeserializeBlocks = (blocks: Record<string, unknown>) => Record<stri
 type Container = ReloadTarget['blocks'] & {
     _blocks: Record<string, VmBlock>;
     _scripts: string[];
-    createBlock(block: VmBlock, deferProjectChanged?: boolean): void;
+    /** While this is set, the VM reports no change of the project. */
+    forceNoGlow?: boolean;
+    createBlock(block: VmBlock): void;
     deleteBlock(id: string): void;
     resetCache(): void;
 };
@@ -151,10 +153,16 @@ export function applyScriptReload(targets: readonly ScriptReloadTarget[], edits:
     try {
         for (const {container, edit, created} of prepared) {
             for (const id of edit.remove) container.deleteBlock(id);
-            for (const block of created) {
-                container.createBlock(block, true);
-                // createBlock ignores an id that is already present, which would leave the script incomplete.
-                if (container._blocks[block.id] !== block) reject('A block id is already in use');
+            const silent = container.forceNoGlow;
+            container.forceNoGlow = true;
+            try {
+                for (const block of created) {
+                    container.createBlock(block);
+                    // createBlock ignores an id that is already present, which would leave the script incomplete.
+                    if (container._blocks[block.id] !== block) reject('A block id is already in use');
+                }
+            } finally {
+                container.forceNoGlow = silent;
             }
             container.resetCache();
         }
