@@ -29,6 +29,7 @@ class Blocks {
     createBlock(value) {
         if (this.failOn === value.id) throw new Error('VM failure');
         if (Object.hasOwn(this._blocks, value.id)) return;
+        if (!this.forceNoGlow) this.changes = (this.changes ?? 0) + 1;
         this._blocks[value.id] = value;
         if (value.topLevel) this._scripts.push(value.id);
     }
@@ -231,11 +232,14 @@ test('restores every target when the VM fails part way', async t => {
     const birdBefore = editor.ids('Bird');
     const scriptsBefore = [...editor.target('Cat').blocks._scripts];
     editor.target('Bird').blocks.failOn = 'bird2';
+    const changes = editor.target('Cat').blocks.changes;
     const cat = baseCat();
     cat.turn = block('motion_turnright', {x: 50});
     await editor.change(project(cat, {bird: block('event_whenflagclicked'), bird2: block('looks_show', {x: 9})}));
     assert.deepEqual(editor.ids('Cat'), catBefore, 'the first target is rolled back too');
     assert.deepEqual(editor.ids('Bird'), birdBefore);
+    assert.equal(editor.target('Cat').blocks.changes, changes, 'adding the blocks reports no change of the project');
+    assert.ok(!editor.target('Bird').blocks.forceNoGlow, 'later changes are reported again, also after a failure');
     assert.deepEqual(editor.target('Cat').blocks._scripts, scriptsBefore);
     assert.equal(editor.target('Cat').blocks.getBlock('flag').topLevel, true);
     assert.equal(editor.state.applied.length, 0);
