@@ -1,6 +1,6 @@
 {
   "name": "@kubohiroya/turbowarp-plus-editor-project-folder",
-  "version": "0.28.6",
+  "version": "0.28.7",
   "description": "Read and save expanded Scratch project folders in TurboWarp Plus Editor",
   "type": "module",
   "license": "MPL-2.0",
@@ -88,6 +88,6 @@
     }
   },
   "dependencies": {
-    "@kubohiroya/turbowarp-plus-editor-media-editor": "0.1.1"
+    "@kubohiroya/turbowarp-plus-editor-media-editor": "0.1.2"
   }
 }
