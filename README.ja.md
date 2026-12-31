@@ -35,6 +35,7 @@ Safari と Firefox にはフォルダ選択（`showDirectoryPicker`）があり�
 - 一覧のダイアログでは、作品フォルダを開く、ZIP で書き出す、削除することができます。保存領域の使用量と、ブラウザーが消さずに残すか（`persisted`）も表示します。閉じる操作は枠の × だけで、名前は表示の言語に合わせます。
 - 作品フォルダは `turbowarp-plus/projects/<id>/` に置き、表示名と時刻は `turbowarp-plus/project-info/<id>.json` に置きます。作品フォルダの外に置くので、Git の管理対象には入りません。フォルダを開くときは、保存したフォルダのルートの作品を読みます。`create(title, {projectPath})` と `directory(id)` は互換のために `projectPath` を受け付けて解決しますが、Editor はその下のフォルダを開きません。
 - 同じ作品フォルダへの保存は、`navigator.locks` で作品ごとに排他します。WebKit は `createWritable({mode: 'exclusive'})` を重ねても拒否しないので、タブ間の排他はロックで行います。保存すると一覧の更新時刻が変わります。
+- 新しいフォルダの名前に、日本語などの半角英数字・記号以外の文字があると、作る前に理由を示して「名前を付け直す」か「このまま保存」を選んでもらいます。
 - `openBrowserProjects(window)` は一覧・作成・削除・保存領域の状態を扱う口です。`chooseBrowserProject` は一覧のダイアログを、`exportBrowserProject` と `zipDirectory` は ZIP の書き出しを、ホストが直接使うためのものです。ZIP は圧縮せず、名前を UTF-8 で書きます。
 
 ブラウザーの中の作品フォルダは、サイトのデータを消したときや、しばらくサイトを使わなかったときに、ブラウザーが消すことがあります（Safari では 7 日間）。最初の作品フォルダを作るときに `navigator.storage.persist()` を求めますが、保証にはなりません。ZIP で書き出すか、Git で GitHub に送って残すようにダイアログで案内します。
@@ -86,7 +87,7 @@ readonly locations: readonly ('device' | 'browser')[];
 `@kubohiroya/turbowarp-plus-editor-project-folder/snapshot-workflows` の `createFolderSnapshotWorkflows({folder, view, locale, unpackProject, flushEdits, confirm})` は、開いている作品を作品フォルダにするホストの手順をまとめます。`folder` は `mountProjectFolder` の戻り値、`view` はウィンドウ（`showDirectoryPicker` があれば使います）、`unpackProject(sb3のバイト列)` はホストの展開関数（sb3-toolchain）で `{files, warnings}` を返します。戻り値は `{unpackProject, createFolder, copyFolder, folderLocation, locations, pickEmptyFolder}` です。
 
 - `unpackProject(serialize, current)`: 作品を書き出して展開し、展開できずに除くファイルがあれば、そのパスを `details` にして一度だけ確認します。断られたとき、または `current()` が false になったときは `AbortError` を投げます。
-- `createFolder(serialize, current, title?, destination?)`: 展開したファイルで `createFromSnapshot` を行い、フォルダが開いたかを返します。
+- `createFolder(serialize, current, title?, destination?, location?)`: 展開したファイルで `createFromSnapshot` を行い、フォルダが開いたかを返します。`destination` は決まっている保存先、`location`（`'browser'`・`'device'`）は利用者に選んでもらう場所です。`location: 'browser'` では、`title` を最初の名前にして、ブラウザー内のフォルダ名をたずねます。
 - `copyFolder(serialize, current, title?)`: 「写しを保存」です。ブラウザー内の新しいフォルダ、またはフォルダ選択（`id: 'turbowarp-plus-project-folder'`）で選んだフォルダへ `copyToFolder` します。取り消されると `false` です。
 - `folderLocation`: ブラウザーに保存領域はあるがフォルダ選択がないときは `'browser'`、それ以外は `'device'`。`locations` は各保存先が使えるか。`pickEmptyFolder(locale)` は `folder.pickEmptyFolder` で、端末のフォルダを使えるときだけ存在します。`unpackProject` を渡さないと、`createFolder` と `copyFolder` は `undefined` です。
 
@@ -119,7 +120,7 @@ TurboWarp Plus Editor は、ブロックパレットの設定を画面状態（`
 
 ## 拡張機能
 
-埋め込み拡張の参照は、フォルダを開く際に `extensions/<id>.js` の内容とマニフェストから data URL に復元します。URL で指定されたカスタム拡張も、Editor の既存の許可画面を経て読み込みます。 `turboWarpPlus` 宣言はビルドに組み込んだ sb3-toolchain の `validateSourceFiles` が受理する場合だけ保持します。従来版 0.35.3 では引き続き拒否されます。[sb3-toolchain #149](https://github.com/kubohiroya/sb3-toolchain/pull/149) を含む版での対応範囲は、版と SHA-256 を固定した jsDelivr npm の `remote-cacheable` 参照です。通常の保存では宣言・拡張 ID・URL を変更できません。外部での変更はフォルダを開き直して検査します。実行時の権限確認と取得したコードのハッシュ検査は別途必要です。 [Editor #496](https://github.com/kubohiroya/turbowarp-plus-editor/issues/496)
+埋め込み拡張の参照は、フォルダを開く際に `extensions/<id>.js` の内容とマニフェストから data URL に復元します。URL で指定されたカスタム拡張も、Editor の既存の許可画面を経て読み込みます。 `turboWarpPlus` 宣言はビルドに組み込んだ sb3-toolchain の `validateSourceFiles` が受理する場合だけ保持します。従来版 0.35.3 では引き続き拒否されます。[sb3-toolchain #149](https://github.com/kubohiroya/sb3-toolchain/pull/149) を含む版での対応範囲は、版と SHA-256 を固定した jsDelivr npm の `remote-cacheable` 参照です。標準拡張や、宣言にないほかの拡張が混在していても開けます（sb3-toolchain 0.44.1 以降）。`embedded-extensions.json` の形式 2 にある取得元の記録（`artifactLock`・`referencedExtensions`）は保存しても残し、埋め込みコードを置き換えたときは、その拡張の記録だけを外します。通常の保存では宣言・拡張 ID・URL を変更できません。外部での変更はフォルダを開き直して検査します。実行時の権限確認と取得したコードのハッシュ検査は別途必要です。 [Editor #496](https://github.com/kubohiroya/turbowarp-plus-editor/issues/496)
 
 保存時は変更のあったスクリプト、拡張のマニフェスト、作品データの順に書き、参照がなくなったファイルを最後に削除します。変更のないスクリプトと拡張のマニフェストはバイト列を保ちます。差し替えで `source` と対応する API マニフェストを外した場合は、保存時に該当する ID を通知します。2 件未満になったバンドル設定は削除します。module バンドルは管理対象の npm モジュールを必要とするため、差し替えで `source` を失った拡張も設定から外れます。
 

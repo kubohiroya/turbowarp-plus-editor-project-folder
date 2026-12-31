@@ -1,5 +1,5 @@
 import {assetKey, assetTypeFor, assertFolderUnchanged, collapsePalette, collapseStates, encodePalette, expandPalette, expandStates,
-    extensionsFile, fileVersion, stateDirectory,
+    extensionLocksEntry, extensionsFile, fileVersion, hasOriginRecords, stateDirectory,
     equal, FolderError, manifestFile, paletteFile, parseProject, planExtensionSave, projectAssets, projectChanges, projectFile, isProjectFolder,
     readFolder, readFolderUpdate, sameBytes, unsupported} from './source.js';
 import type {Asset, AssetKind, FolderSource, FolderUpdate, JsonObject, Project, Storage} from './source.js';
@@ -206,9 +206,11 @@ const samePalette = (a: FolderSource['palette'], b: FolderSource['palette']) =>
 const encodeJson = (value: unknown) => new TextEncoder().encode(`${JSON.stringify(value, null, 2)}\n`);
 
 // The folder uses source format 2 exactly when it has palette settings, and format 1 otherwise.
-function saveManifest(source: FolderSource, added: Iterable<string>, removed: readonly string[], palette: boolean) {
+function saveManifest(source: FolderSource, added: Iterable<string>, removed: readonly string[], palette: boolean, records: boolean) {
     const {blockPalette: _, ...value} = JSON.parse(new TextDecoder().decode(source.files.get(manifestFile))) as JsonObject;
-    const entries = (value.archiveEntries as string[]).filter(name => !removed.includes(name));
+    const entries = (value.archiveEntries as string[]).filter(name => !removed.includes(name) &&
+        // The toolchain refuses to build an SB3 that lists records the folder no longer has.
+        (records || name !== extensionLocksEntry));
     // Same key order as the toolchain writes: the palette file comes last.
     return encodeJson({...value, formatVersion: palette ? 2 : 1, archiveEntries: [...entries, ...added],
         ...palette ? {blockPalette: paletteFile} : {}});
@@ -305,8 +307,9 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
         const needed = projectAssets(extensionSave.project);
         const added = [...needed].filter(([name]) => !source.bytes.has(name));
         const removed = [...source.bytes.keys()].filter(name => !needed.has(name));
-        // The manifest changes with the asset list and when the folder moves between format 1 and 2.
-        const manifestChanged = added.length > 0 || removed.length > 0 || (paletteBytes === null) !== (previousPalette === null);
+        // The manifest changes with the asset list, when the folder moves between format 1 and 2, and when the last
+        // origin record of an extension goes with the code it was for.
+        const manifestChanged = (hasOriginRecords(source.embedded) && !hasOriginRecords(extensionSave.embedded)) || added.length > 0 || removed.length > 0 || (paletteBytes === null) !== (previousPalette === null);
         return {result, extensionSave, added, removed, palette, paletteBytes, paletteChanged, manifestChanged, states, stateWrites, stateRemoved};
     };
     // Another tab's save looks like an external change here. It is taken over without touching the VM, and only when
@@ -674,7 +677,8 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
                 if (path === projectFile && result) return encodeJson(extensionSave.project);
                 if (path === extensionsFile && extensionSave.manifestChanged) return encodeJson(extensionSave.embedded);
                 if (path === manifestFile && manifestChanged)
-                    return saveManifest(current.source, added.map(([name]) => name), removed, paletteBytes !== null);
+                    return saveManifest(current.source, added.map(([name]) => name), removed, paletteBytes !== null,
+                        hasOriginRecords(extensionSave.embedded));
                 if (path === paletteFile && paletteChanged) return paletteBytes;
                 if (path.startsWith('assets/')) {
                     const name = path.slice('assets/'.length);
@@ -993,7 +997,8 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
                     notify();
                     return {status: 'unchanged', sourceRemoved: [], screenState};
                 }
-                const manifest = manifestChanged ? saveManifest(source, added.keys(), removed, paletteBytes !== null) : null;
+                const manifest = manifestChanged ? saveManifest(source, added.keys(), removed, paletteBytes !== null,
+                    hasOriginRecords(extensionSave.embedded)) : null;
                 const root = {directory: source.directory, files: source.files, prefix: ''};
                 const assets = {directory: await source.directory.getDirectoryHandle('assets', {create: true}), files: source.bytes, prefix: 'assets/'};
                 const extensions = {directory: await source.directory.getDirectoryHandle('extensions', {create: true}),

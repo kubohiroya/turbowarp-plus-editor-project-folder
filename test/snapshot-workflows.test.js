@@ -36,3 +36,14 @@ test('real errors propagate while AbortError cancels a copy', async () => {
     f.options.folder.copyToFolder=async () => {throw new DOMException('Cancelled','AbortError');};
     assert.equal(await createFolderSnapshotWorkflows(f.options).copyFolder(async () => new Uint8Array(), () => true), false);
 });
+test('createFolder passes on the place the user chose to be asked in', async () => {
+    const f=fixture(); const requests=[];
+    f.options.folder.createFromSnapshot=async request => {requests.push(request); return 'opened';};
+    const flow=createFolderSnapshotWorkflows(f.options);
+    assert.equal(await flow.createFolder(async () => new Uint8Array(), () => true, 'Cat', undefined, 'browser'), true);
+    assert.equal(await flow.createFolder(async () => new Uint8Array(), () => true, 'Cat', undefined, 'device'), true);
+    assert.equal(await flow.createFolder(async () => new Uint8Array(), () => true), true);
+    assert.deepEqual(requests.map(({title, destination, location}) => ({title, destination, location})), [
+        {title: 'Cat', destination: undefined, location: 'browser'}, {title: 'Cat', destination: undefined, location: 'device'},
+        {title: undefined, destination: undefined, location: undefined}]);
+});

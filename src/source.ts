@@ -15,6 +15,8 @@ export const extensionsFile = 'embedded-extensions.json';
 export const projectFolderFiles = [projectFile, manifestFile, extensionsFile] as const;
 /** The ZIP entry of the Editor's screen state, which sb3-toolchain lists in `archiveEntries`. */
 const screenStateEntry = 'tw-plus/workspace.json';
+/** Where an SB3 keeps the origin records. The folder has them in `embedded-extensions.json`. */
+export const extensionLocksEntry = 'tw-plus/extension-locks.json';
 /** Block palette settings of source format 2. Format 1 folders have no such file. */
 export const paletteFile = blockPaletteFile;
 const embeddedReference = 'embedded-extension:';
@@ -213,8 +215,15 @@ const extensionNames = (entries: EmbeddedExtension[]) => entries.flatMap(entry =
     return api === undefined ? [script] : [script, api];
 });
 
+/** Whether the folder records where the code of any of its extensions came from. */
+export const hasOriginRecords = (embedded: ExtensionManifest) => embedded.extensions.some(entry => entry.artifactLock !== undefined) ||
+    (Array.isArray(embedded.referencedExtensions) && embedded.referencedExtensions.length > 0);
+
 function validateExtensions(project: Project, value: JsonObject): ExtensionManifest {
-    if (value.formatVersion !== 1 || !Array.isArray(value.extensions)) return unsupported('Invalid embedded extension manifest');
+    // Format 2 records where the code came from. `readFolder` has the toolchain check those records.
+    if ((value.formatVersion !== 1 && value.formatVersion !== 2) || !Array.isArray(value.extensions)) {
+        return unsupported('Invalid embedded extension manifest');
+    }
     const urls = extensionURLs(project);
     const ids = new Set<string>();
     for (const entry of value.extensions) {
@@ -321,6 +330,8 @@ export function planExtensionSave(source: FolderSource, project: Project) {
         urls[id] = embeddedReference + path;
         if (!previous || !sameBytes(source.extensionBytes.get(name)!, bytes)) {
             const entry: EmbeddedExtension = {...previous, id, path, ...metadata};
+            // The record names the bytes it was made from, so it does not apply to the new code.
+            delete entry.artifactLock;
             if (entry.source !== undefined) {
                 delete entry.source;
                 sourceRemoved.push(id);
@@ -385,8 +396,8 @@ export async function readFolder(directory: FileSystemDirectoryHandle, storage: 
     const extensionManifest = validateExtensions(project, embedded);
     const references = projectAssets(project);
     const expected = new Set(['project.json', ...references.keys()]);
-    // sb3-toolchain lists the Editor's screen state among the entries; the file itself is not an asset.
-    const listed = (manifest.archiveEntries as string[]).filter(name => name !== screenStateEntry);
+    // sb3-toolchain lists the Editor's screen state and the origin records among the entries; they are not assets.
+    const listed = (manifest.archiveEntries as string[]).filter(name => name !== screenStateEntry && name !== extensionLocksEntry);
     if (listed.length !== expected.size || !sameNames(new Set(listed), expected)) {
         return unsupported('Asset references and archiveEntries do not match', 'asset');
     }
@@ -400,8 +411,8 @@ export async function readFolder(directory: FileSystemDirectoryHandle, storage: 
     const extensionBytes = new Map(await Promise.all(scripts.map(name => readEntry(extensions, name, 'extensions/'))));
     const stateBytes = new Map(await Promise.all([...await readNames(states)].sort()
         .map(name => readEntry(states, name, `${stateDirectory}/`))));
-    if (project.turboWarpPlus !== undefined) {
-        // Only the toolchain decides which Plus references the folder can represent.
+    if (project.turboWarpPlus !== undefined || embedded.formatVersion === 2) {
+        // Only the toolchain decides which Plus references and origin records the folder can represent.
         // Pass the same bytes we are about to open, without resolving or approving any code.
         const snapshot = new Map(files);
         for (const [name, data] of bytes) snapshot.set(`assets/${name}`, data);

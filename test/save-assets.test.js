@@ -6,7 +6,7 @@ import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {test} from 'node:test';
-import {extensionIntegrity, importSb3} from '@kubohiroya/sb3-toolchain';
+import {extensionIntegrity, importSb3, lockPublishedExtension} from '@kubohiroya/sb3-toolchain';
 import {blockPaletteCommentReference, formatBlockPaletteComment} from '@kubohiroya/sb3-toolchain/browser';
 import {followProjectFolder, mountProjectFolder, projectFolderActions} from '../dist/index.js';
 
@@ -588,4 +588,96 @@ test('a save the user stopped (AbortError) shows no failure message', async t =>
     assert.equal(await app.save(), '');
     disk.aborts.clear();
     assert.equal(await app.save(), 'Project folder saved.');
+});
+
+// The origin record `sb3-toolchain` leaves for a published extension.
+const originRecord = (id, bundle) => {
+    const api = bytes(JSON.stringify({formatVersion: 1, id, blocks: [], menus: []}));
+    const sha256 = data => createHash('sha256').update(data).digest('hex');
+    const name = `@example/${id}`;
+    return lockPublishedExtension({
+        distribution: {formatVersion: 1, id, package: name, version: '1.2.3', name: id, description: 'Fixture', license: 'MIT',
+            execution: 'sandboxed', resources: {schemaVersion: 1, resources: []},
+            bundle: {file: `${id}.js`, size: bundle.length, sha256: sha256(bundle)},
+            api: {file: 'extension-manifest.json', size: api.length, sha256: sha256(api)}},
+        source: {provider: 'npm', package: name, version: '1.2.3', integrity: `sha512-${'A'.repeat(86)}==`},
+        bytes: bundle, apiBytes: api,
+        measurements: {downloadBytes: 0, expandedBytes: 0, cacheBytes: 0, temporaryDiskBytes: 0}
+    });
+};
+const initialAssets = [[`${md5(red)}.svg`, red], [`${md5(blue)}.svg`, blue]];
+const recordsEntry = 'tw-plus/extension-locks.json';
+const recordedArchive = {archiveEntries: ['project.json', ...initialAssets.map(([name]) => name), recordsEntry]};
+async function buildsWith(disk, t) {
+    const working = await mkdtemp(join(tmpdir(), 'tw-project-records-'));
+    t.after(() => rm(working, {recursive: true, force: true}));
+    const source = join(working, 'source');
+    for (const [prefix, files] of [['', disk.root], ['assets', disk.assetFiles], ['extensions', disk.extensionFiles]]) {
+        await mkdir(join(source, prefix), {recursive: true});
+        for (const [name, entry] of files) await writeFile(join(source, prefix, name), entry.data);
+    }
+    const require = createRequire(import.meta.url);
+    const cli = join(dirname(require.resolve('@kubohiroya/sb3-toolchain/package.json')), 'dist/bin.js');
+    const archive = join(working, 'built.sb3'), imported = join(working, 'imported');
+    execFileSync(process.execPath, [cli, 'build', source, '--output', archive]);
+    await importSb3({inputPath: archive, outputDirectory: imported});
+    return JSON.parse(await readFile(join(imported, 'embedded-extensions.json'), 'utf8'));
+}
+
+test('a project whose extension was upgraded to a pinned address opens and saves with its origin record', async t => {
+    const artifactLock = originRecord('pinned', extension('pinned'));
+    const project = initialProject();
+    const script = extension('embedded');
+    Object.assign(project, {
+        extensions: ['pen', 'pinned', 'embedded'], extensionURLs: {embedded: ref('embedded')},
+        turboWarpPlus: {schemaVersion: 1, extensions: [{id: 'pinned', execution: 'sandboxed', sha256: artifactLock.bundleSHA256,
+            source: {type: 'remote-cacheable', url: 'https://cdn.jsdelivr.net/npm/@example/pinned@1.2.3/dist/pinned.js'}}]}
+    });
+    const embedded = {formatVersion: 2, extensions: [{id: 'embedded', path: 'extensions/embedded.js',
+        mediaType: 'text/javascript', parameters: [], encoding: 'base64'}],
+    referencedExtensions: [{id: 'pinned', artifactLock}]};
+    const disk = folder(project, initialAssets, {embedded, scripts: [['embedded.js', script]], manifest: recordedArchive});
+    const app = editor(project, new Map(initialAssets));
+    t.after(() => app.mounted.dispose());
+    assert.equal(await app.mounted.openDirectory(disk.directory, () => true), 'opened');
+    app.edit(targets => {targets[1].x = 12;});
+    assert.equal(await app.save(), 'Project folder saved.');
+    assert.equal(disk.project().targets[1].x, 12);
+    assert.deepEqual(disk.project().turboWarpPlus, project.turboWarpPlus);
+    assert.deepEqual(disk.embedded(), embedded);
+    assert.deepEqual(await buildsWith(disk, t), embedded);
+
+    // A record for other bytes than the project pins is refused before anything loads.
+    const other = originRecord('pinned', extension('pinned', '別'));
+    const altered = folder(project, initialAssets, {embedded: {...embedded, referencedExtensions: [{id: 'pinned', artifactLock: other}]},
+        scripts: [['embedded.js', script]], manifest: recordedArchive});
+    await assert.rejects(app.mounted.openDirectory(altered.directory, () => true), {code: 'unsupported'});
+});
+
+test('replacing embedded code drops the origin record of the old code and keeps the others', async t => {
+    const scripts = new Map(['first', 'second'].map(id => [`${id}.js`, extension(id)]));
+    const project = {...initialProject(), extensions: ['first', 'second'], extensionURLs: {first: ref('first'), second: ref('second')}};
+    const entry = id => ({id, path: `extensions/${id}.js`, mediaType: 'text/javascript', parameters: [], encoding: 'base64',
+        artifactLock: originRecord(id, scripts.get(`${id}.js`))});
+    const embedded = {formatVersion: 2, extensions: [entry('first'), entry('second')]};
+    const disk = folder(project, initialAssets, {embedded, scripts: [...scripts], manifest: recordedArchive});
+    const app = editor(project, new Map(initialAssets));
+    t.after(() => app.mounted.dispose());
+    assert.equal(await app.mounted.openDirectory(disk.directory, () => true), 'opened');
+    const replace = id => app.editProject(edited => {
+        edited.extensionURLs[id] = `data:text/javascript;base64,${Buffer.from(extension(id, '変更済み')).toString('base64')}`;
+    });
+    replace('first');
+    assert.equal(await app.save(), 'Project folder saved.');
+    assert.equal(disk.embedded().extensions[0].artifactLock, undefined);
+    assert.deepEqual(disk.embedded().extensions[1], embedded.extensions[1]);
+    assert.ok(disk.manifest().archiveEntries.includes(recordsEntry));
+    assert.deepEqual(await buildsWith(disk, t), disk.embedded());
+
+    // Without any record left, the folder no longer lists them, or the toolchain would refuse to build it.
+    replace('second');
+    assert.equal(await app.save(), 'Project folder saved.');
+    assert.equal(disk.manifest().archiveEntries.includes(recordsEntry), false);
+    assert.deepEqual((await buildsWith(disk, t)).extensions.map(({artifactLock}) => artifactLock), [undefined, undefined]);
+    assert.equal(await app.save(), 'No changes to save.');
 });
