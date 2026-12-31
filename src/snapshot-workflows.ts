@@ -26,11 +26,12 @@ export function createFolderSnapshotWorkflows(options: FolderSnapshotWorkflowOpt
             }
             return files;
         } : undefined;
+    // `destination` is a place already decided; `location` asks there, and names a browser folder `title` at first.
     const createFolder = unpackProject ?
         async (serialize: () => Promise<Uint8Array>, current: () => boolean, title?: string,
-            destination?: 'browser' | FileSystemDirectoryHandle) => {
+            destination?: 'browser' | FileSystemDirectoryHandle, location?: 'browser' | 'device') => {
             try {
-                return await folder.createFromSnapshot({current, collectEdits: options.flushEdits, title, destination,
+                return await folder.createFromSnapshot({current, collectEdits: options.flushEdits, title, destination, location,
                     prepareFiles: () => unpackProject(serialize, current)}) === 'opened';
             } catch (error) {
                 if ((error as DOMException).name === 'AbortError') return false;

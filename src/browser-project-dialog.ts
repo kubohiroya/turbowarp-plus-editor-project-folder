@@ -15,6 +15,10 @@ const messages = {
         removeTitle: 'Delete Project Folder', removeConfirm: 'Delete',
         updated: (date: string) => `Updated ${date}`,
         confirmRemove: (title: string) => `Delete “${title}” from this browser? This cannot be undone. Export a ZIP first to keep a copy.`,
+        nameWarning: 'This name has characters other than plain letters, digits and symbols. A ZIP file with such a name may ' +
+            'be garbled or fail to open in other apps, and GitHub does not accept it as a repository name. ' +
+            'A name such as my-project-1, with only plain letters, digits, - and _, is recommended.',
+        rename: 'Change the Name', keepName: 'Save with This Name',
         failed: 'The browser storage could not be used.'
     },
     ja: {
@@ -28,6 +32,10 @@ const messages = {
         removeTitle: '作品フォルダを削除', removeConfirm: '削除',
         updated: (date: string) => `更新: ${date}`,
         confirmRemove: (title: string) => `「${title}」をこのブラウザーから削除しますか？元に戻せません。残すには、先に ZIP で書き出してください。`,
+        nameWarning: '名前に日本語などの全角文字や記号が含まれています。ZIP で書き出したファイルが、ほかのアプリで文字化けしたり' +
+            '開けなかったりすることがあります。GitHub のリポジトリ名にも使えません。' +
+            'my-project-1 のように、半角の英数字と「-」「_」だけの名前をおすすめします。',
+        rename: '名前を付け直す', keepName: 'このまま保存',
         failed: 'ブラウザーの保存領域を使えませんでした。'
     }
 };
@@ -176,17 +184,57 @@ export function chooseBrowserProject({document, projects, locale = 'en', purpose
         cancel.type = 'button';
         cancel.textContent = message.cancel;
         cancel.addEventListener('click', () => finish(null));
-        form.append(label, dialogActions(document, dialogAction(cancel, 'cancel'), dialogAction(submit, 'confirm')));
+        const actions = dialogActions(document, dialogAction(cancel, 'cancel'), dialogAction(submit, 'confirm'));
+        // A name outside ASCII is allowed, but only after the user has read why another one is safer.
+        const warning = document.createElement('div');
+        warning.dataset.browserProjectNameWarning = '';
+        warning.hidden = true;
+        const reason = document.createElement('p');
+        reason.setAttribute('role', 'alert');
+        Object.assign(reason.style, {margin: '0.75rem 0 0', padding: '0.5rem 0.75rem', borderInlineStart: '4px solid #e0a100',
+            background: 'rgb(224 161 0 / 12%)'});
+        const rename = document.createElement('button');
+        rename.type = 'button';
+        rename.textContent = message.rename;
+        const keep = document.createElement('button');
+        keep.type = 'button';
+        keep.textContent = message.keepName;
+        // Keeping the name goes on with the folder, so its button takes no action mark such as the frame's Cancel.
+        dialogAction(rename, 'confirm');
+        warning.append(reason, dialogActions(document, keep, rename));
+        const actionsDisplay = actions.style.display;
+        const warn = (shown: boolean) => {
+            warning.hidden = !shown;
+            // Filled in as it appears, so a screen reader announces it.
+            reason.textContent = shown ? message.nameWarning : '';
+            actions.style.display = shown ? 'none' : actionsDisplay;
+        };
+        input.addEventListener('input', () => warn(false));
+        rename.addEventListener('click', () => {
+            warn(false);
+            input.focus();
+            input.select();
+        });
+        keep.addEventListener('click', () => create(input.value.trim()));
+        form.append(label, actions, warning);
         form.addEventListener('submit', event => {
             event.preventDefault();
             const name = input.value.trim();
             if (!name) return;
+            if (/[^\x20-\x7e]/u.test(name)) {
+                warn(true);
+                rename.focus();
+                return;
+            }
+            create(name);
+        });
+        const create = (name: string) => {
             void run(async () => {
                 const created = await projects.create(name);
                 finish({project: {id: created.id, title: created.title, projectPath: created.projectPath,
                     createdAt: created.createdAt, updatedAt: created.updatedAt}, directory: created.directory});
             });
-        });
+        };
         frame.body.append(form);
     } else {
         const list = document.createElement('ul');

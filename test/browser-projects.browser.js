@@ -145,7 +145,29 @@ for (const [name, launch, withoutPicker, browserStorage] of engines) {
         await expect(browser.getByRole('button')).toBeEnabled();
         assert.deepEqual(await page.evaluate(() => subject.projects.list()), []);
         await browser.getByRole('button').click();
-        await createDialog.getByRole('button', {name: '作成'}).click();
+        // A name in Japanese is saved only after the warning: rename it, or keep it as it is.
+        const nameWarning = createDialog.locator('[data-browser-project-name-warning]');
+        const createButton = createDialog.getByRole('button', {name: '作成'});
+        await expect(nameWarning).toBeHidden();
+        await createButton.click();
+        await expect(nameWarning.getByRole('alert')).toContainText('半角の英数字');
+        await expect(createButton).toBeHidden();
+        if (process.env.STORAGE_CHOICE_SCREENSHOT_DIR) await createDialog.screenshot({
+            path: path.join(process.env.STORAGE_CHOICE_SCREENSHOT_DIR, 'name-warning.png')});
+        assert.deepEqual(await page.evaluate(() => subject.projects.list()), []);
+        await nameWarning.getByRole('button', {name: '名前を付け直す'}).click();
+        await expect(nameWarning).toBeHidden();
+        await expect(createDialog.getByLabel('名前')).toBeFocused();
+        // Enter in the field warns again instead of saving, and editing the name takes the warning away.
+        await page.keyboard.press('Enter');
+        await expect(nameWarning).toBeVisible();
+        await createDialog.getByLabel('名前').fill('cat');
+        await expect(nameWarning).toBeHidden();
+        await expect(createButton).toBeVisible();
+        await createDialog.getByLabel('名前').fill('ねこの冒険');
+        await createButton.click();
+        await nameWarning.getByRole('button', {name: 'このまま保存'}).click();
+        await expect(createDialog).toHaveCount(0);
         assert.equal(await page.evaluate(() => subject.created), 'opened');
         await expect(createDialog).toHaveCount(0);
 
@@ -213,6 +235,7 @@ for (const [name, launch, withoutPicker, browserStorage] of engines) {
         // A stored folder opens at its root, which is its own root.
         await page.evaluate(() => {subject.create('二つ目', 'browser');});
         await createDialog.getByRole('button', {name: '作成'}).click();
+        await nameWarning.getByRole('button', {name: 'このまま保存'}).click();
         assert.equal(await page.evaluate(() => subject.created), 'opened');
         const [second] = await page.evaluate(() => subject.projects.list());
         await page.evaluate(() => subject.actions().openBrowser());
