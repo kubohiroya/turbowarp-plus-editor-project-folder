@@ -1,16 +1,23 @@
 import {mediaKind} from '@kubohiroya/turbowarp-plus-editor-media-editor';
 import type {ExternalEditorPort} from './external-file-editor.js';
 
+export type FileSaveResult =
+    | {status: 'saved'; copy?: boolean}
+    | {status: 'cancelled' | 'still-dirty'}
+    | {status: 'failed'; cause: unknown};
+
 interface FilePreviewSession {
     requestClose(): void;
     dispose(): void;
     save?: () => Promise<void>;
+    saveWithResult?: () => Promise<FileSaveResult>;
     readonly fileEdit?: {
         directory: FileSystemDirectoryHandle;
         path: string;
         isDirty(): boolean;
         readUnsaved(): Uint8Array | undefined;
         save(): Promise<void>;
+        saveWithResult(): Promise<FileSaveResult>;
     };
 }
 
@@ -188,9 +195,11 @@ export function createFilePreview(directory: FileSystemDirectoryHandle, document
             void load().catch(() => {if (!disposed) status.textContent = message.failed;});
             return {
                 get save() {return session()?.save;},
+                get saveWithResult() {return session()?.saveWithResult;},
                 get fileEdit() {
                     const current = session();
-                    return current && {directory, path, isDirty: current.isDirty, readUnsaved: current.readUnsaved, save: current.save};
+                    return current && {directory, path, isDirty: current.isDirty, readUnsaved: current.readUnsaved,
+                        save: current.save, saveWithResult: current.saveWithResult};
                 },
                 requestClose() {
                     const current = session();

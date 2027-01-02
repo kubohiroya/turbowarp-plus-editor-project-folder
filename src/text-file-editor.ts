@@ -14,7 +14,7 @@ import {closeSearchPanel, openSearchPanel} from '@codemirror/search';
 import {Compartment, EditorState} from '@codemirror/state';
 import {drawSelection, EditorView, highlightActiveLine, highlightSpecialChars, keymap, lineNumbers, runScopeHandlers} from '@codemirror/view';
 import {tags} from '@lezer/highlight';
-import type {FileBaseline} from './file-preview.js';
+import type {FileBaseline, FileSaveResult} from './file-preview.js';
 import {detectIndentUnit, textEditing} from './text-editing.js';
 import {canFormat, loadFormatter} from './text-format.js';
 import {textMinimap} from './text-minimap.js';
@@ -559,11 +559,20 @@ export function mountTextFile(parent: HTMLElement, options: TextFileOptions) {
     }
 
     async function save() {
-        if (saving || externalBusy || externalLocked || disposed || !dirty()) return;
+        await saveWithResult();
+    }
+
+    async function saveWithResult(): Promise<FileSaveResult> {
+        if (disposed) return {status: 'cancelled'};
+        if (saving || externalBusy || externalLocked) return {status: 'still-dirty'};
+        if (!dirty()) return {status: 'saved'};
         const doc = view.state.doc;
         const content = serialize();
         const bytes = encoder.encode(content);
-        if (bytes.byteLength > options.limit) return updateSaveState(message.tooLarge);
+        if (bytes.byteLength > options.limit) {
+            updateSaveState(message.tooLarge);
+            return {status: 'failed', cause: new Error(message.tooLarge)};
+        }
         hideSnackbar();
         saving = true;
         updateSaveState();
@@ -574,25 +583,28 @@ export function mountTextFile(parent: HTMLElement, options: TextFileOptions) {
             const handle = await options.readHandle();
             if (!await unchanged(handle)) {
                 result = message.conflict;
-                return;
+                return {status: 'failed', cause: new Error(result)};
             }
-            if (disposed) return;
+            if (disposed) return {status: 'cancelled'};
             writable = await handle.createWritable({mode: 'exclusive'} as FileSystemCreateWritableOptions);
             await writable.write(bytes);
             const current = await options.readHandle();
             if (!await current.isSameEntry(handle) || !await unchanged(current)) {
                 result = message.conflict;
-                return;
+                return {status: 'failed', cause: new Error(result)};
             }
-            if (disposed) return;
+            if (disposed) return {status: 'cancelled'};
             await writable.close();
             writable = undefined;
+            if (disposed) return {status: 'cancelled'};
             saved = content;
             savedDoc = doc;
             didSave = true;
             result = dirty() ? message.unsaved : '';
+            return {status: dirty() ? 'still-dirty' : 'saved'};
         } catch (error) {
             if (['NotFoundError', 'TypeMismatchError'].includes((error as DOMException).name)) result = message.conflict;
+            return disposed ? {status: 'cancelled'} : {status: 'failed', cause: error};
         } finally {
             await writable?.abort().catch(() => {});
             saving = false;
@@ -712,7 +724,7 @@ export function mountTextFile(parent: HTMLElement, options: TextFileOptions) {
             updateSaveState(status.textContent || '');
         });
     return {
-        save,
+        save, saveWithResult,
         isDirty: dirty,
         readUnsaved: () => !disposed && dirty() ? encoder.encode(serialize()) : undefined,
         requestClose() {

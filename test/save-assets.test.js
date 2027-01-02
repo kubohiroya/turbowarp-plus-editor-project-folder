@@ -681,3 +681,28 @@ test('replacing embedded code drops the origin record of the old code and keeps 
     assert.deepEqual((await buildsWith(disk, t)).extensions.map(({artifactLock}) => artifactLock), [undefined, undefined]);
     assert.equal(await app.save(), 'No changes to save.');
 });
+
+test('a stage switch during the final write invalidates the save plan before close', async t => {
+    const {disk, app} = await setup(t);
+    app.edit(targets => {targets[1].name = 'Kitten';});
+    const get = disk.directory.getFileHandle;
+    disk.directory.getFileHandle = async (name, options) => {
+        const handle = await get(name, options);
+        if (name === 'project.source.json') {
+            const open = handle.createWritable;
+            handle.createWritable = async options => {
+                const writer = await open(options);
+                const write = writer.write;
+                writer.write = async data => {
+                    await write(data);
+                    app.vm.runtime.getTargetForStage = () => ({});
+                };
+                return writer;
+            };
+        }
+        return handle;
+    };
+    assert.match(await app.save(), /^The project folder changed outside the editor/u);
+    assert.equal(disk.project().targets[1].name, 'Cat');
+    assert.deepEqual(disk.log, []);
+});

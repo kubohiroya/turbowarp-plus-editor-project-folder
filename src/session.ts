@@ -1,6 +1,7 @@
-import {assetKey, assetTypeFor, assertFolderUnchanged, collapsePalette, collapseStates, encodePalette, expandPalette, expandStates,
+import {planFolderSave} from './save-plan.js';
+import {assetKey, assetTypeFor, assertFolderUnchanged, encodePalette,
     extensionLocksEntry, extensionsFile, fileVersion, hasOriginRecords, stateDirectory,
-    equal, FolderError, manifestFile, paletteFile, parseProject, planExtensionSave, projectAssets, projectChanges, projectFile, isProjectFolder,
+    equal, FolderError, manifestFile, paletteFile, parseProject, projectFile, isProjectFolder,
     readFolder, readFolderUpdate, sameBytes, unsupported} from './source.js';
 import type {Asset, AssetKind, FolderSource, FolderUpdate, JsonObject, Project, Storage} from './source.js';
 import {applyBlockReload, planBlockReload} from './block-reload.js';
@@ -245,19 +246,21 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
         const result = project.targets.map(target => ids.get(target.isStage ? 'stage' : `sprite:${target.name}`));
         return result.every((id): id is string => id !== undefined) ? result : undefined;
     };
-    const identity = (session: Session, edited: Project) => {
-        const after = identify(edited);
-        return session.ids && after ? {before: session.ids, after} : undefined;
+    const planSave = (session: Session, edited: Project, after = identify(edited)) => {
+        const identity = session.ids && after ? {before: session.ids, after} : undefined;
+        return planFolderSave(session.source, session.baseline, edited, identity);
     };
     // Writes a whole file and, for a file the folder already had, checks the folder before the write takes effect.
     // A new file is empty until then, so it is checked by the writes that follow it instead.
-    const writeChecked = async (session: Session, handle: FileSystemFileHandle, data: Uint8Array, existing: boolean) => {
+    const writeChecked = async (source: FolderSource, handle: FileSystemFileHandle, data: Uint8Array, existing: boolean,
+        checkPlan: () => void) => {
         const options = (existing ? {mode: 'exclusive'} : {}) as FileSystemCreateWritableOptions;
         const writable = await handle.createWritable(options);
         try {
             await writable.write(data as Uint8Array<ArrayBuffer>);
-            if (existing) await assertFolderUnchanged(session.source);
-            active(session);
+            if (existing) await assertFolderUnchanged(source);
+            else if ((await handle.getFile()).size !== 0) throw new FolderError('conflict');
+            checkPlan();
             await writable.close();
         } catch (error) {
             await writable.abort().catch(() => {});
@@ -280,38 +283,6 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
     const editListeners = new Set<() => void>();
     const notifyEdits = () => {for (const listener of [...editListeners]) listener();};
     const changed = () => {revision++; notifyEdits();};
-    const planSave = (session: Session, edited: Project) => {
-        const {source} = session;
-        // Edits apply to the project as the VM saw it, with palette comments in full, so that a renamed sprite keeps
-        // its settings. The comments then move back to block-palette.json for the folder.
-        // Actor state documents likewise move back to their files in actor-states/.
-        const expanded = projectChanges(expandStates(expandPalette(source.project, source.palette), source.stateBytes),
-            session.baseline, edited, identity(session, edited));
-        const paletteCollapsed = expanded ? collapsePalette(expanded) : null;
-        const statesCollapsed = paletteCollapsed ? collapseStates(paletteCollapsed.project) : null;
-        const collapsed = paletteCollapsed && statesCollapsed ? {project: statesCollapsed.project, document: paletteCollapsed.document} : null;
-        const states = statesCollapsed ? statesCollapsed.files : source.stateBytes;
-        const stateWrites = [...states].filter(([name, bytes]) => {
-            const previous = source.stateBytes.get(name);
-            return !previous || !sameBytes(previous, bytes);
-        });
-        const stateRemoved = [...source.stateBytes.keys()].filter(name => !states.has(name));
-        // A change to palette settings alone leaves the project file as it was.
-        const result = collapsed && !equal(collapsed.project, source.project) ? collapsed.project : null;
-        const palette = collapsed ? collapsed.document : source.palette;
-        const paletteBytes = palette ? encodePalette(palette) : null;
-        const previousPalette = source.files.get(paletteFile) ?? null;
-        const paletteChanged = paletteBytes === null ? previousPalette !== null :
-            previousPalette === null || !sameBytes(paletteBytes, previousPalette);
-        const extensionSave = planExtensionSave(source, result ?? source.project);
-        const needed = projectAssets(extensionSave.project);
-        const added = [...needed].filter(([name]) => !source.bytes.has(name));
-        const removed = [...source.bytes.keys()].filter(name => !needed.has(name));
-        // The manifest changes with the asset list, when the folder moves between format 1 and 2, and when the last
-        // origin record of an extension goes with the code it was for.
-        const manifestChanged = (hasOriginRecords(source.embedded) && !hasOriginRecords(extensionSave.embedded)) || added.length > 0 || removed.length > 0 || (paletteBytes === null) !== (previousPalette === null);
-        return {result, extensionSave, added, removed, palette, paletteBytes, paletteChanged, manifestChanged, states, stateWrites, stateRemoved};
-    };
     // Another tab's save looks like an external change here. It is taken over without touching the VM, and only when
     // the folder holds exactly what this tab would have written, so a real external change is still reported.
     const adoptSharedSave = async (session: Session, mayAdopt: () => boolean) => {
@@ -978,10 +949,15 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
                 const edited = snapshot();
                 const ids = identify(edited);
                 const {result, extensionSave, added: newAssets, removed, palette, paletteBytes, paletteChanged, manifestChanged,
-                    stateWrites, stateRemoved} = planSave(session, edited);
-                await assertFolderUnchanged(session.source);
-                active(session);
-                const {source} = session;
+                    stateWrites, stateRemoved} = planSave(session, edited, ids);
+                const {source, baseline} = session;
+                const checkPlan = () => {
+                    active(session);
+                    if (session.source !== source || session.baseline !== baseline || revision !== saveRevision)
+                        throw new FolderError('conflict');
+                };
+                await assertFolderUnchanged(source);
+                checkPlan();
                 const added = new Map<string, Uint8Array>();
                 for (const [name, kind] of newAssets) {
                     const data = assetData(name, kind);
@@ -1009,6 +985,7 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
                 const states = {directory: stateFolder ?? source.directory, files: source.stateBytes, prefix: `${stateDirectory}/`};
                 const undo: (() => Promise<void>)[] = [];
                 const write = async ({directory, files, prefix}: SaveDirectory, name: string, data: Uint8Array) => {
+                    checkPlan();
                     const previous = files.get(name);
                     if (!previous) {
                         const existing = await directory.getFileHandle(name).catch(error => {
@@ -1048,7 +1025,7 @@ export function createFolderSession(vm: FolderVM, host: FolderHost) {
                             else source.versions.set(key, version);
                         }
                     });
-                    await writeChecked(session, handle, data, previous !== undefined);
+                    await writeChecked(source, handle, data, previous !== undefined, checkPlan);
                     committed = true;
                     files.set(name, data);
                     source.versions.set(key, fileVersion(await handle.getFile()));

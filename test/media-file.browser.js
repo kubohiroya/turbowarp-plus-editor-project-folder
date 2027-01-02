@@ -76,7 +76,7 @@ test('a file changed outside the tab is not overwritten', async t => {
     await deleteShape(page);
     await expect(button(page, 'ファイルを保存')).toBeEnabled();
     await page.evaluate(() => writeFile('logo.svg', '<svg/>'));
-    await button(page, 'ファイルを保存').click();
+    assert.equal(await page.evaluate(async () => (await preview.fileEdit.saveWithResult()).status), 'failed');
     await expect(status(page)).toHaveText(/このタブの外で変更されました/u);
     assert.equal(await text(page, 'logo.svg'), '<svg/>');
     assert.equal(await page.evaluate(() => preview.fileEdit.isDirty()), true);
@@ -92,7 +92,7 @@ test('a project asset is saved beside the assets folder, and again into the same
         await deleteShape(page);
         await expect(button(page, '別名で保存')).toBeEnabled();
         assert.equal(await page.evaluate(() => preview.fileEdit.readUnsaved()), undefined);
-        await button(page, '別名で保存').click();
+        assert.deepEqual(await page.evaluate(() => preview.fileEdit.saveWithResult()), {status: 'saved', copy: true});
         await expect(status(page)).toHaveText(`「${name}」に保存しました`);
         assert.equal((await text(page, name)).split('<rect').length - 1, rects);
     }

@@ -519,7 +519,7 @@ test('successful saves show a snackbar and conflicts keep a persistent error', a
     await expect(snackbar).toBeVisible();
     await typeContent(page, '{"local": true}');
     await page.evaluate(() => writeExternal('{"external": true}'));
-    await page.getByRole('button', {name: 'ファイルを保存', exact: true}).click();
+    assert.equal(await page.evaluate(async () => (await fileSession.saveWithResult()).status), 'failed');
     await expect(page.locator('.twpf-file-status')).toContainText('このタブの外で変更されました');
     await expect(snackbar).toBeHidden();
     await page.clock.fastForward(5000);
