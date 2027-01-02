@@ -63,7 +63,7 @@
     "@headless-tree/core": "1.8.1",
     "@headless-tree/react": "1.8.1",
     "@kubohiroya/sb3-toolchain": "0.44.1",
-    "@kubohiroya/turbowarp-plus-editor-test-runtime": "^0.3.6",
+    "@kubohiroya/turbowarp-plus-editor-test-runtime": "0.3.7",
     "@lezer/highlight": "1.2.5",
     "@playwright/test": "1.65.1",
     "@types/react": "16.14.71",
