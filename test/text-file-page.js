@@ -1,6 +1,8 @@
+import {createPlusDialog} from '@kubohiroya/turbowarp-plus-editor-windows/dialog';
 import {EditorView} from '@codemirror/view';
 import {mountTextFile} from '../src/text-file-editor.ts';
 
+globalThis.createHostDialog = createPlusDialog;
 globalThis.mountFile = async ({content, locale = 'ja', path = 'project.source.json', opfs = false, projectFiles, hostEditor}) => {
     globalThis.fileSession?.dispose();
     let saved = content;

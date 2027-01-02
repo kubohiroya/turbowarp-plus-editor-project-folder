@@ -20,7 +20,7 @@ import {canFormat, loadFormatter} from './text-format.js';
 import {textMinimap} from './text-minimap.js';
 import {connectExternalFileEditor} from './external-file-editor.js';
 import type {ExternalEditorPort} from './external-file-editor.js';
-import {createPlusDialog, dialogAction} from '@kubohiroya/turbowarp-plus-editor-windows';
+import {createPlusDialog, dialogAction} from '@kubohiroya/turbowarp-plus-editor-windows/dialog';
 import {askInDialog} from './ask.js';
 import type {Ask} from './ask.js';
 

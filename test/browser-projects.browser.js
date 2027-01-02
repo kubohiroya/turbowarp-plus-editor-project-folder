@@ -1,3 +1,4 @@
+import {checkHostDialog} from './dialog-host.js';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {execFileSync} from 'node:child_process';
@@ -48,6 +49,7 @@ for (const [name, launch, withoutPicker, browserStorage] of engines) {
 
         await first.evaluate(() => {void subject.create('Original', 'browser');});
         const createDialog = first.locator('dialog[data-browser-projects="create"]');
+        await checkHostDialog(createDialog);
         await createDialog.getByRole('button', {name: '作成'}).click();
         await expect.poll(() => first.evaluate(() => subject.created)).toBe('opened');
         const [stored] = await first.evaluate(() => subject.projects.list());

@@ -1,3 +1,4 @@
+import {createPlusDialog} from '@kubohiroya/turbowarp-plus-editor-windows';
 // Runs in the minimal editor runtime. Project folders live in the browser's private file system, as in Safari and
 // Firefox, which have no folder picker.
 import {mountProjectFolder, openBrowserProjects, projectFolderActions} from '../dist/index.js';
@@ -7,6 +8,7 @@ import * as ReactDOM from 'react-dom';
 
 const encode = value => new TextEncoder().encode(`${JSON.stringify(value, null, 2)}\n`);
 
+globalThis.createHostDialog = createPlusDialog;
 globalThis.setup = async ({project, withoutPicker, browserStorage = 'fallback', locale = 'ja', resetStorage = true}) => {
     // Chromium has the picker; take it away so the browser's folders stand in for it as they do in Safari.
     if (withoutPicker) Object.defineProperty(window, 'showDirectoryPicker', {value: undefined, configurable: true});

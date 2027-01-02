@@ -1,4 +1,4 @@
-import {createPlusDialog, dialogAction, dialogActions} from '@kubohiroya/turbowarp-plus-editor-windows';
+import {createPlusDialog, dialogAction, dialogActions} from '@kubohiroya/turbowarp-plus-editor-windows/dialog';
 import {askInDialog} from './ask.js';
 import type {BrowserProject, BrowserProjects} from './browser-projects.js';
 import {zipDirectory} from './zip.js';

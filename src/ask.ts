@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import {confirmDialog, createPlusDialog, dialogAction} from '@kubohiroya/turbowarp-plus-editor-windows';
+import {confirmDialog, createPlusDialog, dialogAction} from '@kubohiroya/turbowarp-plus-editor-windows/dialog';
 
 /** A yes-or-no question for the user, asked in the shared dialog frame in place of `window.confirm`. */
 export interface Question {

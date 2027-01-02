@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import {createPlusDialog, dialogAction} from '@kubohiroya/turbowarp-plus-editor-windows';
+import {createPlusDialog, dialogAction} from '@kubohiroya/turbowarp-plus-editor-windows/dialog';
 
 const messages = {
     en: {title: 'Cannot Open Folder', notProject: 'This folder is not a project folder.',
