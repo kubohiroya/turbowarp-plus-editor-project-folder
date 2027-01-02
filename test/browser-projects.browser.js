@@ -48,6 +48,20 @@ for (const [name, launch, withoutPicker, browserStorage] of engines) {
 
         await first.evaluate(() => {void subject.create('Original', 'browser');});
         const createDialog = first.locator('dialog[data-browser-projects="create"]');
+        await createDialog.waitFor();
+        const nested = await first.evaluate(() => {
+            const folder = document.querySelector('dialog[data-browser-projects="create"]');
+            const opener = folder.querySelector('button:not([disabled])');
+            opener.focus();
+            const host = subject.createPlusDialog(document, {title: 'Host', closeLabel: 'Close'});
+            host.showModal();
+            const labels = [folder, host.dialog].every(dialog =>
+                dialog.querySelector('h2') === document.getElementById(dialog.getAttribute('aria-labelledby')));
+            host.close();
+            host.dialog.remove();
+            return {labels, restored: document.activeElement === opener};
+        });
+        assert.deepEqual(nested, {labels: true, restored: true});
         await createDialog.getByRole('button', {name: '作成'}).click();
         await expect.poll(() => first.evaluate(() => subject.created)).toBe('opened');
         const [stored] = await first.evaluate(() => subject.projects.list());

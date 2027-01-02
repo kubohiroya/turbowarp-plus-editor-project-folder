@@ -1,3 +1,4 @@
+import {createPlusDialog} from '@kubohiroya/turbowarp-plus-editor-windows';
 // Runs in the minimal editor runtime. Project folders live in the browser's private file system, as in Safari and
 // Firefox, which have no folder picker.
 import {mountProjectFolder, openBrowserProjects, projectFolderActions} from '../dist/index.js';
@@ -37,7 +38,7 @@ globalThis.setup = async ({project, withoutPicker, browserStorage = 'fallback', 
     ]);
     const projects = openBrowserProjects(window);
     globalThis.subject = {
-        runtime, folder, projects,
+        runtime, folder, projects, createPlusDialog,
         actions: () => projectFolderActions(runtime.vm, locale),
         create: (title, location) => subject.created = folder.createFromSnapshot({prepareFiles: async () => files, title, location}),
         // A folder kept in the browser by an earlier version, a repository with the project in project/. With `clash`,
