@@ -1,3 +1,4 @@
+import {checkHostDialog} from './dialog-host.js';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
@@ -15,8 +16,6 @@ async function open(t, locale = 'ja', {external, opfs = false, realCompanion, al
     await build({configFile: false, logLevel: 'silent',
         root: fileURLToPath(new URL('..', import.meta.url)),
         build: {outDir: output, minify: false, target: 'es2017',
-            // As in the package build: the windows package's React components stay out of a page without React.
-            rolldownOptions: {treeshake: {moduleSideEffects: id => !id.includes('/@kubohiroya/turbowarp-plus-editor-windows/')}},
             lib: {entry: fileURLToPath(new URL('./text-file-page.js', import.meta.url)),
                 formats: ['es'], fileName: () => 'harness.js'}}});
     const scripts = new Map(await Promise.all((await readdir(output)).filter(name => name.endsWith('.js'))
@@ -431,6 +430,7 @@ test('invalid external text keeps the tab locked until the user finishes without
     await expect(dialog.getByRole('button', {name: '終了して取り込む', exact: true})).toBeEnabled();
     // The lock is the shared frame, kept in this tab: no ×, and Esc does not leave without saying whether to import.
     await expect(dialog).toHaveClass(/tw-plus-dialog/);
+    await checkHostDialog(dialog);
     await expect(dialog.locator('.tw-plus-dialog__close')).toHaveCount(0);
     await expect(dialog.locator('.tw-plus-dialog-actions > button')).toHaveText(['取り込まずに終了', '終了して取り込む']);
     await page.keyboard.press('Escape');
@@ -456,6 +456,7 @@ test('closing a tab with unsaved edits asks in the shared frame', async t => {
     await page.evaluate(() => fileSession.requestClose());
     const question = page.getByRole('dialog', {name: '未保存の編集', exact: true});
     await expect(question).toHaveClass(/tw-plus-dialog/);
+    await checkHostDialog(question);
     await expect(question).toContainText('このファイルの未保存の編集を破棄しますか？');
     await page.keyboard.press('Escape');
     // getByRole stops counting the dialog once it is hidden, before its close event answers; wait until it is removed.

@@ -8,6 +8,7 @@ import * as ReactDOM from 'react-dom';
 
 const encode = value => new TextEncoder().encode(`${JSON.stringify(value, null, 2)}\n`);
 
+globalThis.createHostDialog = createPlusDialog;
 globalThis.setup = async ({project, withoutPicker, browserStorage = 'fallback', locale = 'ja', resetStorage = true}) => {
     // Chromium has the picker; take it away so the browser's folders stand in for it as they do in Safari.
     if (withoutPicker) Object.defineProperty(window, 'showDirectoryPicker', {value: undefined, configurable: true});
@@ -38,7 +39,7 @@ globalThis.setup = async ({project, withoutPicker, browserStorage = 'fallback', 
     ]);
     const projects = openBrowserProjects(window);
     globalThis.subject = {
-        runtime, folder, projects, createPlusDialog,
+        runtime, folder, projects,
         actions: () => projectFolderActions(runtime.vm, locale),
         create: (title, location) => subject.created = folder.createFromSnapshot({prepareFiles: async () => files, title, location}),
         // A folder kept in the browser by an earlier version, a repository with the project in project/. With `clash`,
