@@ -1,4 +1,5 @@
 import {mountMediaEditor} from '@kubohiroya/turbowarp-plus-editor-media-editor';
+import type {FileSaveResult} from './file-preview.js';
 import {askInDialog} from './ask.js';
 import {copyExplorerFile, parentPath, resolveExplorerDirectory, unusedName} from './explorer-files.js';
 
@@ -116,6 +117,12 @@ export function mountMediaFile(parent: HTMLElement, options: MediaFileOptions) {
     document.defaultView?.addEventListener('beforeunload', beforeUnload);
     return {
         save: editor.save,
+        async saveWithResult(): Promise<FileSaveResult> {
+            const result = await editor.saveWithResult();
+            if (result.status === 'saved') return {status: 'saved', copy: editor.copy};
+            if (result.status === 'failed') return result;
+            return {status: result.status};
+        },
         isDirty: editor.isDirty,
         // Edits that go to a copy are not a newer version of the file at this path.
         readUnsaved: () => editor.copy ? undefined : editor.readUnsaved(),

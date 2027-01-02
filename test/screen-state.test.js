@@ -377,3 +377,24 @@ test('a workspace replace during the save is preserved and a newer edit waits fo
     assert.equal(JSON.parse(disk.read()).slices.drawer, 'project');
     assert.equal(app.markedSaved, 1);
 });
+
+// Same UTF-8 boundary cases as workbench's tw-plus/workspace.json ZIP entry.
+test('the .tw-plus/workspace.json entry has the same byte budget as the SB3 screen state', async t => {
+    for (const prefix of ['x', 'あ', '😀']) {
+        for (const delta of [-1, 0, 1]) {
+            const state = tabs => JSON.stringify({version: 1, savedAt: 1, slices: {tabs}});
+            const json = state(prefix + 'x'.repeat(512 * 1024 + delta - Buffer.byteLength(state(prefix))));
+            const disk = folder(json);
+            const screen = screenState();
+            const app = editor(screen);
+            t.after(() => app.mounted.dispose());
+            assert.equal(await app.mounted.openDirectory(disk.directory, () => true), 'opened');
+            assert.deepEqual(screen.prepared, [delta > 0 ? undefined : json]);
+            if (delta > 0) {
+                await app.save();
+                assert.equal(disk.read(), json);
+                assert.deepEqual(disk.writes, []);
+            }
+        }
+    }
+});
